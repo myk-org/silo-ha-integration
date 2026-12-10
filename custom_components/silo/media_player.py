@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
 from homeassistant.components.media_player import (
@@ -94,8 +94,12 @@ async def async_setup_entry(
     )
 
     entities: dict[str, SiloMediaPlayer] = {}
+
+    def _remove_entity(key: str) -> None:
+        entities.pop(key, None)
+
     for key in _registered_client_keys(hass, entry, runtime):
-        entities[key] = SiloMediaPlayer(coordinator, key)
+        entities[key] = SiloMediaPlayer(coordinator, key, _remove_entity)
     if entities:
         async_add_entities(list(entities.values()))
 
@@ -109,7 +113,7 @@ async def async_setup_entry(
         for key in data.sessions_by_key:
             if key in entities:
                 continue
-            entity = SiloMediaPlayer(coordinator, key)
+            entity = SiloMediaPlayer(coordinator, key, _remove_entity)
             entities[key] = entity
             new_entities.append(entity)
         if new_entities:
@@ -236,11 +240,23 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
 
     _attr_name = None
 
-    def __init__(self, coordinator: SiloCoordinator, key: str) -> None:
+    def __init__(
+        self,
+        coordinator: SiloCoordinator,
+        key: str,
+        on_remove: Callable[[str], None] | None = None,
+    ) -> None:
         """Initialize the player for a client key."""
         super().__init__(coordinator)
         self._key = key
+        self._on_remove = on_remove
         self._attr_unique_id = f"{coordinator.server.installation_id}:{key}"
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Drop this entity from the tracked map so a later session can recreate it."""
+        await super().async_will_remove_from_hass()
+        if self._on_remove is not None:
+            self._on_remove(self._key)
 
     @property
     def session(self) -> SiloSession | None:
@@ -279,6 +295,9 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
     @property
     def supported_features(self) -> MediaPlayerEntityFeature:
         """Advertise the commands this server actually dispatches."""
+        session = self.session
+        if session is None or not session.has_playback_control:
+            return MediaPlayerEntityFeature(0)
         data = self.coordinator.data
         actions = data.command_actions if data is not None else frozenset()
         features = MediaPlayerEntityFeature(0)

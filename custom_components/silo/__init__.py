@@ -9,6 +9,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import (
@@ -110,6 +111,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: SiloConfigEntry) -> bool
 async def async_unload_entry(hass: HomeAssistant, entry: SiloConfigEntry) -> bool:
     """Unload a config entry."""
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant,
+    config_entry: SiloConfigEntry,
+    device_entry: dr.DeviceEntry,
+) -> bool:
+    """Allow removing idle client devices from the UI."""
+    runtime = config_entry.runtime_data
+    server_id = runtime.server.installation_id
+    prefix = f"{server_id}:"
+    data = runtime.coordinator.data
+    active_sessions = data.sessions_by_key if data is not None else ()
+
+    for domain, identifier in device_entry.identifiers:
+        if domain != DOMAIN:
+            continue
+        if identifier == server_id:
+            return False
+        if (
+            identifier.startswith(prefix)
+            and identifier.removeprefix(prefix) in active_sessions
+        ):
+            return False
+    return True
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: SiloConfigEntry) -> None:
