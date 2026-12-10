@@ -249,14 +249,14 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
         """Initialize the player for a client key."""
         super().__init__(coordinator)
         self._key = key
-        self._on_remove = on_remove
+        self._remove_callback = on_remove
         self._attr_unique_id = f"{coordinator.server.installation_id}:{key}"
 
     async def async_will_remove_from_hass(self) -> None:
         """Drop this entity from the tracked map so a later session can recreate it."""
         await super().async_will_remove_from_hass()
-        if self._on_remove is not None:
-            self._on_remove(self._key)
+        if self._remove_callback is not None:
+            self._remove_callback(self._key)
 
     @property
     def session(self) -> SiloSession | None:
