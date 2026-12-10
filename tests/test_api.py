@@ -208,6 +208,20 @@ async def test_message_command_carries_the_text(client, aioclient_mock):
     assert payload["title"] == "Maison"
 
 
+async def test_command_encodes_the_session_id(client, aioclient_mock):
+    """A session id with reserved characters cannot forge the request path."""
+    aioclient_mock.post(
+        f"{BASE}/admin/sessions/a%2Fb%2Bc%3D1/pause",
+        status=202,
+        json=data.receipt_payload("0" * 36, 1),
+    )
+
+    await client.async_command("a/b+c=1", "pause")
+
+    url = str(aioclient_mock.mock_calls[0][1])
+    assert url == f"{BASE}/admin/sessions/a%2Fb%2Bc%3D1/pause"
+
+
 async def test_scan_posts_the_library(client, aioclient_mock):
     """The scan action forwards the library and the optional path."""
     aioclient_mock.post(f"{BASE}/scan", status=202, json={"queued": True})

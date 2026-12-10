@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
+from urllib.parse import unquote
 
 # Bumped when the derivation changes, so unique ids stay stable across releases.
 KEY_VERSION: Final = 1
@@ -63,6 +64,14 @@ def _text(data: Mapping[str, Any], key: str) -> str | None:
         value = value.strip()
         return value or None
     return None
+
+
+def _unquoted_text(data: Mapping[str, Any], key: str) -> str | None:
+    """Return a URL-decoded, stripped string field, or None when absent/empty."""
+    value = _text(data, key)
+    if value is None:
+        return None
+    return unquote(value).strip() or None
 
 
 def _int(data: Mapping[str, Any], key: str) -> int | None:
@@ -145,6 +154,7 @@ class SiloSession:
     file_duration: int | None = None
     is_paused: bool = False
     has_playback_control: bool = False
+    device_id: str | None = None
     client_name: str | None = None
     client_label: str | None = None
     client_label_full: str | None = None
@@ -191,10 +201,10 @@ class SiloSession:
             profile_id=_text(data, "profile_id"),
             profile_name=_text(data, "profile_name"),
             media_file_id=_text(data, "media_file_id"),
-            content_id=_text(data, "content_id"),
+            content_id=_text(data, "content_id") or _text(data, "media_item_id"),
             media_title=_text(data, "media_title"),
             media_type=_text(data, "media_type"),
-            series_name=_text(data, "series_name"),
+            series_name=_text(data, "series_name") or _text(data, "series_title"),
             episode_name=_text(data, "episode_name"),
             season_number=_int(data, "season_number"),
             episode_number=_int(data, "episode_number"),
@@ -203,9 +213,10 @@ class SiloSession:
             file_duration=_int(data, "file_duration"),
             is_paused=_bool(data, "is_paused"),
             has_playback_control=_bool(data, "has_playback_control"),
-            client_name=_text(data, "client_name"),
-            client_label=_text(data, "client_label"),
-            client_label_full=_text(data, "client_label_full"),
+            device_id=_text(data, "device_id"),
+            client_name=_unquoted_text(data, "client_name"),
+            client_label=_unquoted_text(data, "client_label"),
+            client_label_full=_unquoted_text(data, "client_label_full"),
             client_version=_text(data, "client_version"),
             client_build=_text(data, "client_build"),
             client_channel=_text(data, "client_channel"),
@@ -268,7 +279,10 @@ class SiloSession:
     def client_key(self) -> str:
         """Return the stable identity of the client that holds this session."""
         name = self.client_name or self.client_label or "Silo"
-        return f"v{KEY_VERSION}:{self.user_id}:{_slug(name)}:{self.platform}"
+        base = f"v{KEY_VERSION}:{self.user_id}:{_slug(name)}:{self.platform}"
+        if self.device_id:
+            return f"{base}:{_slug(self.device_id)}"
+        return base
 
     @property
     def display_name(self) -> str:

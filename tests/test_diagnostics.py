@@ -15,7 +15,7 @@ async def test_diagnostics_redacts_the_key(
     hass: HomeAssistant, silo, mock_config_entry
 ):
     """Diagnostics expose the sessions but never the credential."""
-    silo.sessions = [data.movie_session()]
+    silo.sessions = [data.movie_session(device_id="front-room")]
     mock_config_entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
@@ -24,7 +24,18 @@ async def test_diagnostics_redacts_the_key(
 
     assert diagnostics["entry"]["data"][CONF_API_KEY] == "**REDACTED**"
     assert diagnostics["server"]["installation_id"] == INSTALLATION_ID
-    assert diagnostics["sessions"][0]["session_id"] == "10"
+    exported_session = diagnostics["sessions"][0]
+    for key in (
+        "client_ip",
+        "username",
+        "profile_name",
+        "poster_url",
+        "session_id",
+        "device_id",
+    ):
+        assert exported_session[key] == "**REDACTED**", key
+    # Redaction stays targeted: the playback details travel as they are.
+    assert exported_session["media_title"] == "Dune: Deuxième partie"
     assert diagnostics["coordinator"]["command_actions"] == [
         "message",
         "pause",

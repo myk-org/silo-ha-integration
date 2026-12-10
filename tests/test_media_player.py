@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import pytest
+from custom_components.silo.const import DOMAIN
+from custom_components.silo.models import SiloSession
 from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import slugify
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from . import data
+from .const import INSTALLATION_ID
 
 
 async def _setup(hass, entry: MockConfigEntry) -> None:
@@ -159,3 +165,96 @@ async def test_scan_library_refusal_is_reported(hass, silo, mock_config_entry):
         await hass.services.async_call(
             "silo", "scan_library", {"library_id": "404"}, blocking=True
         )
+
+
+async def test_device_id_is_exposed(hass, silo, mock_config_entry):
+    """The hardware client id travels with the player state."""
+    silo.sessions = [data.movie_session(device_id="front-room")]
+    await _setup(hass, mock_config_entry)
+
+    state = hass.states.get(_entity_id(hass))
+    assert state is not None
+    assert state.attributes["device_id"] == "front-room"
+
+
+async def test_migration_preserves_user_renames(hass, silo, mock_config_entry):
+    """Names the user chose survive while stamped names still migrate."""
+    tristan = data.iphone_session()  # the player was renamed through the UI
+    pauline = data.iphone_session(  # the device was renamed through the UI
+        session_id="13",
+        user_id="8",
+        username="Pauline",
+        profile_id="2",
+        profile_name="Pauline",
+    )
+    amber = data.iphone_session(  # untouched 0.1.0 leftovers
+        session_id="14",
+        user_id="9",
+        username="Amber",
+        profile_id="3",
+        profile_name="Amber",
+    )
+
+    mock_config_entry.add_to_hass(hass)
+    entities = er.async_get(hass)
+    devices = dr.async_get(hass)
+
+    def _register(login: str, payload: dict) -> tuple[str, str]:
+        """Register the 0.1.0-era entity and device this session would own."""
+        parsed = SiloSession.from_payload(payload)
+        assert parsed is not None
+        unique_id = f"{INSTALLATION_ID}:{parsed.client_key}"
+        device = devices.async_get_or_create(
+            config_entry_id=mock_config_entry.entry_id,
+            identifiers={(DOMAIN, unique_id)},
+            name=f"{login} · Silo iPhone 1.1.0 (build 68) (iOS)",
+        )
+        entities.async_get_or_create(
+            "media_player",
+            DOMAIN,
+            unique_id,
+            suggested_object_id=slugify(
+                f"{login} · Silo iPhone 1.1.0 (build 68) (iOS)"
+            ),
+            config_entry=mock_config_entry,
+            device_id=device.id,
+        )
+        return unique_id, device.id
+
+    tristan_id, tristan_device = _register("Tristan", tristan)
+    pauline_id, pauline_device = _register("Pauline", pauline)
+    amber_id, amber_device = _register("Amber", amber)
+
+    # The user renamed one player and one device after the 0.1.0 setup.
+    entities.async_update_entity(
+        entities.async_get_entity_id("media_player", DOMAIN, tristan_id),
+        name="Mon iPhone",
+    )
+    devices.async_update_device(pauline_device, name_by_user="Le salon")
+
+    silo.sessions = [tristan, pauline, amber]
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    # The user names win over the migration.
+    assert (
+        entities.async_get_entity_id("media_player", DOMAIN, tristan_id)
+        == "media_player.tristan_silo_iphone_1_1_0_build_68_ios"
+    )
+    assert (
+        devices.async_get(tristan_device).name
+        == "Tristan · Silo iPhone 1.1.0 (build 68) (iOS)"
+    )
+    assert (
+        entities.async_get_entity_id("media_player", DOMAIN, pauline_id)
+        == "media_player.pauline_silo_iphone_1_1_0_build_68_ios"
+    )
+    assert devices.async_get(pauline_device).name_by_user == "Le salon"
+
+    # A client nobody renamed is still migrated.
+    assert (
+        entities.async_get_entity_id("media_player", DOMAIN, amber_id)
+        == "media_player.amber_silo_iphone_ios"
+    )
+    assert devices.async_get(amber_device).name == "Amber · Silo iPhone (iOS)"
+    assert hass.states.get("media_player.amber_silo_iphone_ios") is not None

@@ -2,12 +2,12 @@
   "domain": "silo",
   "name": "Silo",
   "codeowners": [
-    "@TheBarnHome"
+    "@myakove"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/TheBarnHome/silo-ha-integration",
+  "documentation": "https://github.com/myk-org/silo-ha-integration",
   "integration_type": "service",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/TheBarnHome/silo-ha-integration/issues",
-  "version": "0.2.0"
+  "issue_tracker": "https://github.com/myk-org/silo-ha-integration/issues",
+  "version": "0.3.0"
 }

@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from typing import Any, Final
+from urllib.parse import quote
 
 import aiohttp
 
@@ -318,7 +319,7 @@ class SiloClient:
             if title:
                 payload["title"] = title
 
-        path = f"/admin/sessions/{session_id}/{action}"
+        path = f"/admin/sessions/{quote(session_id, safe='')}/{quote(action, safe='')}"
         try:
             body = await self._request("POST", path, payload=payload)
         except SiloConflictError as err:
