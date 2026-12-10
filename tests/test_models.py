@@ -182,6 +182,58 @@ def test_episode_title_prefers_the_episode_name():
     assert session.episode_number == 3
 
 
+@pytest.mark.parametrize(
+    ("primary_key", "alternate_key"),
+    [
+        ("series_name", "series_title"),
+        ("content_id", "media_item_id"),
+    ],
+)
+def test_alternate_payload_keys_fill_in(primary_key, alternate_key):
+    """The alternate key fills in when the primary one is absent."""
+    payload = data.episode_session()
+    del payload[primary_key]
+    payload[alternate_key] = "the-alternate-value"
+
+    session = SiloSession.from_payload(payload)
+
+    assert session is not None
+    assert getattr(session, primary_key) == "the-alternate-value"
+
+
+def test_device_id_extends_the_client_key():
+    """Two identical clients are distinguished when hardware reports an id."""
+    first = SiloSession.from_payload(data.movie_session(device_id="front-room"))
+    second = SiloSession.from_payload(data.movie_session(device_id="bedroom"))
+    legacy = SiloSession.from_payload(data.movie_session())
+
+    assert first is not None
+    assert second is not None
+    assert legacy is not None
+    assert first.device_id == "front-room"
+    assert first.client_key != second.client_key
+    assert first.client_key.endswith(":front_room")
+    # A payload without a device id keeps the pre-device key untouched.
+    assert legacy.device_id is None
+    assert legacy.client_key == "v1:7:silo_web:macos"
+
+
+def test_client_names_are_url_decoded():
+    """Silo percent-encodes its labels; entities need the plain text."""
+    session = SiloSession.from_payload(
+        data.movie_session(
+            client_name="Plezy%20Android%20TV",
+            client_label="Plezy%20Android%20TV%201.2.0",
+            client_label_full="Plezy%20Android%20TV%201.2.0%20%28build%205%29",
+        )
+    )
+
+    assert session is not None
+    assert session.client_name == "Plezy Android TV"
+    assert session.client_label == "Plezy Android TV 1.2.0"
+    assert session.client_label_full == "Plezy Android TV 1.2.0 (build 5)"
+
+
 def test_snapshot_keeps_the_newest_session_per_client():
     """Two sessions on one client do not fight over the entity."""
     older = SiloSession.from_payload(

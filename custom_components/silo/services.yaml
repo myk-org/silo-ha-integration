@@ -10,11 +10,11 @@ send_message:
   fields:
     message:
       required: true
-      example: "Les lunettes de réalité virtuelle sont chargées."
+      example: "Front door opened."
       selector:
         text:
     title:
-      example: "Message de la maison"
+      example: "Home Assistant"
       selector:
         text:
     reason:
@@ -30,7 +30,7 @@ terminate_session:
       domain: media_player
   fields:
     reason:
-      example: "Révoquée depuis Home Assistant"
+      example: "Revoked from Home Assistant"
       selector:
         text:
 scan_library:
@@ -43,7 +43,7 @@ scan_library:
       selector:
         text:
     path:
-      example: "/media/films/Nouveautés"
+      example: "/media/movies/New"
       selector:
         text:
     config_entry_id:

@@ -12,6 +12,14 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_API_KEY, CONF_URL, CONF_VERIFY_SSL
 
 TO_REDACT = {CONF_API_KEY}
+TO_REDACT_SESSION = {
+    "client_ip",
+    "username",
+    "profile_name",
+    "poster_url",
+    "session_id",
+    "device_id",
+}
 
 
 async def async_get_config_entry_diagnostics(
@@ -36,5 +44,10 @@ async def async_get_config_entry_diagnostics(
             "sensors_enabled": coordinator.sensors_enabled,
         },
         "stats": dict(data.stats) if data and data.stats else None,
-        "sessions": [dict(session.raw) for session in data.sessions] if data else [],
+        "sessions": [
+            async_redact_data(dict(session.raw), TO_REDACT_SESSION)
+            for session in data.sessions
+        ]
+        if data
+        else [],
     }

@@ -10,6 +10,7 @@ resume, stop, terminate and a player message.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
@@ -31,6 +32,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import generate_entity_id
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util import slugify
 
 from .const import (
     ACTION_MESSAGE,
@@ -43,7 +45,7 @@ from .const import (
 )
 from .coordinator import SiloCoordinator, SiloRuntimeData
 from .entity import SiloEntity
-from .models import SiloSession
+from .models import SiloSession, strip_version
 from .services import (
     SEND_MESSAGE_SCHEMA,
     SERVICE_SEND_MESSAGE,
@@ -53,6 +55,8 @@ from .services import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+_VERSIONED_OBJECT_ID: Final = re.compile(r"(?:_v?\d+_\d+(?:_\d+)*|_build_\d+)(?:_|$)")
 
 # Silo media types mapped onto Home Assistant's media types.
 _CONTENT_TYPES: Final[dict[str, MediaType]] = {
@@ -141,6 +145,19 @@ def _registered_client_keys(
     return keys
 
 
+def _is_versioned_name(name: str, session: SiloSession) -> bool:
+    """Return True when a stored device name still carries a version/build suffix."""
+    if name == session.display_name:
+        return False
+    if session.client_label_full and name == session.client_label_full:
+        return True
+    candidate = name
+    platform = session.platform_label
+    if platform and candidate.endswith(f" ({platform})"):
+        candidate = candidate[: -(len(platform) + 3)]
+    return strip_version(candidate) != candidate
+
+
 def _migrate_versioned_names(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: SiloCoordinator
 ) -> None:
@@ -165,19 +182,39 @@ def _migrate_versioned_names(
             continue
         if registry_entry.platform != DOMAIN:
             continue
+        if registry_entry.name is not None:
+            continue
         unique_id = registry_entry.unique_id or ""
         if not unique_id.startswith(prefix):
             continue
         session = data.sessions_by_key.get(unique_id[len(prefix) :])
         if session is None:
             continue
+        device = (
+            device_registry.async_get(registry_entry.device_id)
+            if registry_entry.device_id
+            else None
+        )
+        if device is not None and device.name_by_user is not None:
+            continue
         desired_name = session.display_name
-        if registry_entry.device_id:
-            device = device_registry.async_get(registry_entry.device_id)
-            if device is not None and device.name and device.name != desired_name:
-                device_registry.async_update_device(
-                    registry_entry.device_id, name=desired_name
-                )
+        old_device_name = device.name if device is not None else None
+        device_is_versioned = bool(
+            old_device_name and _is_versioned_name(old_device_name, session)
+        )
+        if device_is_versioned and device is not None:
+            device_registry.async_update_device(device.id, name=desired_name)
+        object_id = registry_entry.entity_id.partition(".")[2]
+        entity_is_versioned = bool(
+            _VERSIONED_OBJECT_ID.search(object_id)
+            or (
+                device_is_versioned
+                and old_device_name
+                and object_id == slugify(old_device_name)
+            )
+        )
+        if not entity_is_versioned:
+            continue
         desired_entity_id = generate_entity_id(
             f"{MEDIA_PLAYER_DOMAIN}.{{}}", desired_name, hass=hass
         )
@@ -332,6 +369,7 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
         attributes: dict[str, Any] = {}
         for key, value in (
             ("session_id", session.session_id),
+            ("device_id", session.device_id),
             ("username", session.username),
             ("profile_name", session.profile_name),
             ("client_label", session.client_label),
