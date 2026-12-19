@@ -9,15 +9,21 @@ send_message:
       domain: media_player
   fields:
     message:
+      name: Message
+      description: Text to display on the player.
       required: true
       example: "Front door opened."
       selector:
         text:
     title:
+      name: Title
+      description: Optional heading displayed above the message.
       example: "Home Assistant"
       selector:
         text:
     reason:
+      name: Reason
+      description: Optional audit reason recorded by the Silo server.
       example: "Home Assistant"
       selector:
         text:
@@ -30,22 +36,104 @@ terminate_session:
       domain: media_player
   fields:
     reason:
+      name: Reason
+      description: Optional audit reason recorded by the Silo server.
       example: "Revoked from Home Assistant"
       selector:
         text:
 scan_library:
   name: Scan a library
-  description: Ask Silo to scan one of its libraries, a subtree or a single file.
+  description: Ask Silo to scan one of its libraries (by ID or name), a subtree, or a single file.
   fields:
     library_id:
+      name: Library ID or name
+      description: Numeric/string library ID or case-insensitive library name.
       required: true
-      example: "3"
+      example: "Movies"
       selector:
         text:
     path:
+      name: Path
+      description: Optional subtree or file path within the library to scan.
       example: "/media/movies/New"
       selector:
         text:
     config_entry_id:
+      name: Silo server
+      description: Target Silo server (required only when multiple servers are configured).
+      selector:
+        config_entry:
+          integration: silo
+approve_request:
+  name: Approve a media request
+  description: Approve a pending media request on the Silo server.
+  fields:
+    request_id:
+      name: Request ID
+      description: Identifier of the media request to approve.
+      required: true
+      example: "42"
       selector:
         text:
+    reason:
+      name: Reason
+      description: Optional note recorded with the approval.
+      example: "Approved from Home Assistant"
+      selector:
+        text:
+    config_entry_id:
+      name: Silo server
+      description: Target Silo server (required only when multiple servers are configured).
+      selector:
+        config_entry:
+          integration: silo
+decline_request:
+  name: Decline a media request
+  description: Decline a pending media request on the Silo server.
+  fields:
+    request_id:
+      name: Request ID
+      description: Identifier of the media request to decline.
+      required: true
+      example: "42"
+      selector:
+        text:
+    reason:
+      name: Reason
+      description: Optional reason recorded with the decline.
+      example: "Already available"
+      selector:
+        text:
+    config_entry_id:
+      name: Silo server
+      description: Target Silo server (required only when multiple servers are configured).
+      selector:
+        config_entry:
+          integration: silo
+run_task:
+  name: Run a scheduled task
+  description: Trigger a scheduled Silo administrator task immediately.
+  fields:
+    task_key:
+      name: Task key
+      description: Identifier key of the scheduled task to execute.
+      required: true
+      example: "library_cleanup"
+      selector:
+        text:
+    config_entry_id:
+      name: Silo server
+      description: Target Silo server (required only when multiple servers are configured).
+      selector:
+        config_entry:
+          integration: silo
+create_backup:
+  name: Create a backup
+  description: Trigger an on-demand database backup on the Silo server.
+  fields:
+    config_entry_id:
+      name: Silo server
+      description: Target Silo server (required only when multiple servers are configured).
+      selector:
+        config_entry:
+          integration: silo

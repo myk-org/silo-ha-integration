@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from collections.abc import Mapping
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, replace
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -19,6 +20,7 @@ from .api import (
     SiloClient,
     SiloConflictError,
     SiloError,
+    SiloNotFoundError,
     SiloPermissionError,
     SiloRateLimitError,
 )
@@ -35,14 +37,36 @@ from .const import (
     DEFAULT_ENABLE_SENSORS,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    EVENT_SESSION_PAUSED,
+    EVENT_SESSION_RESUMED,
+    EVENT_SESSION_STARTED,
+    EVENT_SESSION_STOPPED,
+    OPERATIONAL_REFRESH_SECONDS,
     STATS_REFRESH_SECONDS,
 )
-from .models import SiloServerInfo, SiloSession, SiloSnapshot
+from .models import (
+    SiloDeviceInfo,
+    SiloLibrary,
+    SiloServerInfo,
+    SiloSession,
+    SiloSnapshot,
+)
+
+if TYPE_CHECKING:
+    from .ws import SiloWebSocketClient
 
 _LOGGER = logging.getLogger(__name__)
 
 # Capability documents change far less often than the session list.
 CAPABILITIES_REFRESH_SECONDS = 600
+WS_REFRESH_DEBOUNCE_SECONDS = 0.25
+
+_OPERATIONAL_KEYS = (
+    "request_counts",
+    "server_status",
+    "resources",
+    "autoscan_status",
+)
 
 KNOWN_ACTIONS = frozenset(
     {ACTION_PAUSE, ACTION_RESUME, ACTION_STOP, ACTION_MESSAGE, ACTION_TERMINATE}
@@ -56,6 +80,7 @@ class SiloRuntimeData:
     client: SiloClient
     coordinator: SiloCoordinator
     server: SiloServerInfo
+    ws: SiloWebSocketClient | None = None
 
 
 class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
@@ -88,8 +113,67 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
         self._exclude_users = _user_set(entry.options.get(CONF_EXCLUDE_USERS))
         self._command_actions: frozenset[str] = frozenset()
         self._capabilities_at = 0.0
+        self._fetched_at: dict[str, float] = {}
         self._stats: Mapping[str, Any] | None = None
-        self._stats_at = 0.0
+        self._devices_by_id: dict[str, SiloDeviceInfo] = {}
+        self._libraries: tuple[SiloLibrary, ...] = ()
+        self._backups: Mapping[str, Any] | None = None
+        self._request_counts: Mapping[str, Any] | None = None
+        self._server_status: Mapping[str, Any] | None = None
+        self._resources: Mapping[str, Any] | None = None
+        self._autoscan_status: Mapping[str, Any] | None = None
+        self._ws_connected = False
+        self._debounce_handle: asyncio.TimerHandle | None = None
+        self._previous_sessions: dict[str, SiloSession] | None = None
+
+    @property
+    def ws_connected(self) -> bool:
+        """Return True while the realtime websocket connection is active."""
+        return self._ws_connected
+
+    def set_ws_connected(self, connected: bool) -> None:
+        """Update websocket connection state and propagate to listeners."""
+        if self._ws_connected == connected:
+            return
+        self._ws_connected = connected
+        if self.data is not None:
+            self.async_set_updated_data(replace(self.data, ws_connected=connected))
+
+    def invalidate_operational(self) -> None:
+        """Force operational endpoints to refresh on the next poll."""
+        for key in _OPERATIONAL_KEYS:
+            self._fetched_at.pop(key, None)
+
+    def invalidate_channel(self, channel: str) -> None:
+        """React to a realtime event on one websocket channel."""
+        if channel == "scans":
+            self._fetched_at.pop("autoscan_status", None)
+            self._schedule_debounced_refresh()
+        elif channel == "tasks":
+            self._fetched_at.pop("backups", None)
+            self._fetched_at.pop("server_status", None)
+            self._schedule_debounced_refresh()
+        elif channel == "sessions":
+            self._schedule_debounced_refresh()
+
+    def _schedule_debounced_refresh(self) -> None:
+        """Coalesce bursts of realtime events into a single refresh."""
+        if self._debounce_handle is not None:
+            return
+        self._debounce_handle = self.hass.loop.call_later(
+            WS_REFRESH_DEBOUNCE_SECONDS, self._trigger_debounced_refresh
+        )
+
+    def _trigger_debounced_refresh(self) -> None:
+        """Dispatch the coalesced refresh task."""
+        self._debounce_handle = None
+        self.hass.async_create_task(self.async_request_refresh())
+
+    def async_shutdown_ws(self) -> None:
+        """Cancel any pending websocket-triggered debounce timer."""
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+            self._debounce_handle = None
 
     async def async_load_capabilities(self) -> None:
         """Read the administrator command capabilities once at setup."""
@@ -107,7 +191,7 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
             capabilities = await self.client.async_command_capabilities()
         except SiloAuthError:
             raise
-        except (SiloPermissionError, SiloError) as err:
+        except (SiloPermissionError, SiloNotFoundError, SiloError) as err:
             _LOGGER.debug("Silo command capabilities unavailable: %s", err)
             self._command_actions = frozenset()
             self._capabilities_at = time.monotonic()
@@ -121,25 +205,45 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
             self._command_actions = frozenset()
         self._capabilities_at = time.monotonic()
 
-    async def _async_stats(self) -> Mapping[str, Any] | None:
-        """Return the dashboard statistics, refreshed at their own pace."""
-        if not self.sensors_enabled:
-            return None
-        if (
-            self._stats is not None
-            and time.monotonic() - self._stats_at < STATS_REFRESH_SECONDS
-        ):
-            return self._stats
+    async def _async_cached[T](
+        self,
+        key: str,
+        ttl: float,
+        current: T,
+        fetcher: Callable[[], Awaitable[T]],
+    ) -> T:
+        """Refresh one optional endpoint on its own TTL, tolerating missing scopes."""
+        fetched_at = self._fetched_at.get(key, 0.0)
+        if fetched_at > 0.0 and time.monotonic() - fetched_at < ttl:
+            return current
         try:
-            self._stats = await self.client.async_stats()
+            value = await fetcher()
         except SiloAuthError:
             raise
-        except (SiloPermissionError, SiloError) as err:
-            _LOGGER.debug("Silo statistics unavailable: %s", err)
-            self._stats_at = time.monotonic()
-            return self._stats
-        self._stats_at = time.monotonic()
-        return self._stats
+        except (SiloPermissionError, SiloNotFoundError, SiloError) as err:
+            _LOGGER.debug("Silo %s unavailable: %s", key, err)
+            self._fetched_at[key] = time.monotonic()
+            return current
+        self._fetched_at[key] = time.monotonic()
+        return value
+
+    async def _async_fetch_devices(self) -> dict[str, SiloDeviceInfo]:
+        """Fetch and index registered client devices."""
+        rows = await self.client.async_devices()
+        devices: dict[str, SiloDeviceInfo] = {}
+        for row in rows:
+            device = SiloDeviceInfo.from_payload(row)
+            if device is not None:
+                devices[device.device_id] = device
+        return devices
+
+    async def _async_fetch_libraries(self) -> tuple[SiloLibrary, ...]:
+        """Fetch and parse configured media libraries."""
+        rows = await self.client.async_libraries()
+        libraries = [
+            lib for row in rows if (lib := SiloLibrary.from_payload(row)) is not None
+        ]
+        return tuple(libraries)
 
     def _keep_user(self, username: str | None) -> bool:
         """Apply the configured include/exclude user filters."""
@@ -152,12 +256,120 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
             return name in self._include_users
         return True
 
+    def _session_event_data(self, session: SiloSession) -> dict[str, Any]:
+        """Build the bus event payload for one playback session."""
+        return {
+            "config_entry_id": self.config_entry.entry_id,
+            "server_id": self.server.installation_id,
+            "session_id": session.session_id,
+            "device_id": session.device_id,
+            "username": session.username,
+            "profile_name": session.profile_name,
+            "client_label": session.client_label,
+            "client_ip": session.client_ip,
+            "stream_location": session.stream_location,
+            "media_type": session.media_type,
+            "media_title": session.media_title,
+            "series_title": session.series_name,
+            "season_number": session.season_number,
+            "episode_number": session.episode_number,
+            "play_method": session.effective_play_method or session.play_method,
+            "is_paused": session.is_paused,
+        }
+
+    def _fire_session_events(self, current: Mapping[str, SiloSession]) -> None:
+        """Fire HA lifecycle events for session changes since the last poll."""
+        previous = self._previous_sessions
+        self._previous_sessions = dict(current)
+        if previous is None:
+            return
+
+        for key, prev_session in previous.items():
+            curr_session = current.get(key)
+            if curr_session is None:
+                self.hass.bus.async_fire(
+                    EVENT_SESSION_STOPPED, self._session_event_data(prev_session)
+                )
+            elif curr_session.session_id != prev_session.session_id:
+                self.hass.bus.async_fire(
+                    EVENT_SESSION_STOPPED, self._session_event_data(prev_session)
+                )
+                self.hass.bus.async_fire(
+                    EVENT_SESSION_STARTED, self._session_event_data(curr_session)
+                )
+            elif not prev_session.is_paused and curr_session.is_paused:
+                self.hass.bus.async_fire(
+                    EVENT_SESSION_PAUSED, self._session_event_data(curr_session)
+                )
+            elif prev_session.is_paused and not curr_session.is_paused:
+                self.hass.bus.async_fire(
+                    EVENT_SESSION_RESUMED, self._session_event_data(curr_session)
+                )
+
+        for key, curr_session in current.items():
+            if key not in previous:
+                self.hass.bus.async_fire(
+                    EVENT_SESSION_STARTED, self._session_event_data(curr_session)
+                )
+
     async def _async_update_data(self) -> SiloSnapshot:
         """Read every live session and rebuild the snapshot."""
         try:
             payloads = await self.client.async_sessions()
             await self._async_refresh_command_actions()
-            stats = await self._async_stats()
+            if self.sensors_enabled:
+                self._stats = await self._async_cached(
+                    "stats",
+                    STATS_REFRESH_SECONDS,
+                    self._stats,
+                    self.client.async_stats,
+                )
+            else:
+                self._stats = None
+
+            self._request_counts = await self._async_cached(
+                "request_counts",
+                OPERATIONAL_REFRESH_SECONDS,
+                self._request_counts,
+                self.client.async_request_counts,
+            )
+            self._server_status = await self._async_cached(
+                "server_status",
+                OPERATIONAL_REFRESH_SECONDS,
+                self._server_status,
+                self.client.async_server_status,
+            )
+            self._resources = await self._async_cached(
+                "resources",
+                OPERATIONAL_REFRESH_SECONDS,
+                self._resources,
+                self.client.async_system_resources,
+            )
+            self._autoscan_status = await self._async_cached(
+                "autoscan_status",
+                OPERATIONAL_REFRESH_SECONDS,
+                self._autoscan_status,
+                self.client.async_autoscan_status,
+            )
+
+            self._devices_by_id = await self._async_cached(
+                "devices",
+                STATS_REFRESH_SECONDS,
+                self._devices_by_id,
+                self._async_fetch_devices,
+            )
+            self._libraries = await self._async_cached(
+                "libraries",
+                STATS_REFRESH_SECONDS,
+                self._libraries,
+                self._async_fetch_libraries,
+            )
+            self._backups = await self._async_cached(
+                "backups",
+                STATS_REFRESH_SECONDS,
+                self._backups,
+                self.client.async_backups,
+            )
         except SiloAuthError as err:
             raise ConfigEntryAuthFailed(str(err)) from err
         except SiloRateLimitError as err:
@@ -174,7 +386,21 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
                 continue
             sessions.append(session)
 
-        return SiloSnapshot.build(sessions, self._command_actions, stats=stats)
+        snapshot = SiloSnapshot.build(
+            sessions,
+            self._command_actions,
+            stats=self._stats,
+            devices_by_id=self._devices_by_id,
+            libraries=self._libraries,
+            request_counts=self._request_counts,
+            server_status=self._server_status,
+            resources=self._resources,
+            autoscan_status=self._autoscan_status,
+            backups=self._backups,
+            ws_connected=self._ws_connected,
+        )
+        self._fire_session_events(snapshot.sessions_by_key)
+        return snapshot
 
     async def async_send_command(
         self,

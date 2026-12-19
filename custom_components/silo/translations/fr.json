@@ -3,14 +3,14 @@
     "step": {
       "user": {
         "title": "Serveur Silo",
-        "description": "Saisissez l'URL de votre serveur Silo et une clé API non scopée appartenant à un compte administrateur. Les sessions de lecture sont lues sur l'API d'administration : une clé scopée est refusée par le serveur.",
+        "description": "Saisissez l'URL de votre serveur Silo et une clé API administrateur (scopée avec `admin:monitor:read` + `admin:sessions:control`, ou une clé administrateur non scopée).",
         "data": {
           "url": "URL du serveur",
           "api_key": "Clé API",
           "verify_ssl": "Vérifier le certificat TLS"
         },
         "data_description": {
-          "api_key": "Créée dans Silo sous Administration → Clés API. Elle doit appartenir à un compte administrateur."
+          "api_key": "Créée dans Silo sous Administration → Clés API. Accordez `admin:monitor:read` (et `admin:sessions:control` pour le contrôle de lecture), ou utilisez une clé administrateur non scopée."
         }
       },
       "reauth_confirm": {
@@ -18,6 +18,18 @@
         "description": "La clé API utilisée pour {url} a été refusée. Saisissez une nouvelle clé.",
         "data": {
           "api_key": "Clé API"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigurer Silo",
+        "description": "Mettez à jour l'URL du serveur, la vérification TLS ou la clé API. Laissez la clé API vide pour conserver l'actuelle.",
+        "data": {
+          "url": "URL du serveur",
+          "api_key": "Clé API",
+          "verify_ssl": "Vérifier le certificat TLS"
+        },
+        "data_description": {
+          "api_key": "Facultatif. Laissez vide pour conserver la clé API existante."
         }
       }
     },
@@ -31,7 +43,9 @@
     },
     "abort": {
       "already_configured": "Ce serveur Silo est déjà configuré.",
-      "reauth_successful": "La clé API a été mise à jour."
+      "reauth_successful": "La clé API a été mise à jour.",
+      "reconfigure_successful": "La configuration du serveur Silo a été mise à jour.",
+      "wrong_server": "Cette URL pointe vers un autre serveur Silo que celui configuré dans cette entrée."
     }
   },
   "options": {
@@ -45,7 +59,7 @@
           "exclude_users": "Ignorer ces utilisateurs"
         },
         "data_description": {
-          "update_interval": "Les sessions sont interrogées par polling : Silo n'ouvre pas son socket d'événements aux clés API.",
+          "update_interval": "Les sessions utilisent les événements temps réel WebSocket lorsqu'ils sont disponibles, avec repli sur le polling à cet intervalle (en secondes).",
           "include_users": "Noms de compte séparés par des virgules. Vide = tous les comptes.",
           "exclude_users": "Noms de compte à ignorer, séparés par des virgules."
         }
@@ -56,6 +70,12 @@
     "sensor": {
       "watching": {
         "name": "En lecture"
+      },
+      "transcoding": {
+        "name": "Transcodage"
+      },
+      "stream_bandwidth": {
+        "name": "Bande passante"
       },
       "movies": {
         "name": "Films"
@@ -71,6 +91,61 @@
       },
       "storage": {
         "name": "Stockage"
+      },
+      "requests_pending": {
+        "name": "Demandes en attente"
+      },
+      "requests_in_progress": {
+        "name": "Demandes en cours"
+      },
+      "requests_failed": {
+        "name": "Demandes échouées"
+      },
+      "errors_24h": {
+        "name": "Erreurs (24 h)"
+      },
+      "warnings_24h": {
+        "name": "Avertissements (24 h)"
+      },
+      "gpu_sessions": {
+        "name": "Sessions GPU"
+      },
+      "gpu_video_busy": {
+        "name": "Charge vidéo GPU"
+      },
+      "gpu_vram_used": {
+        "name": "VRAM GPU utilisée"
+      },
+      "transcode_scratch_used": {
+        "name": "Espace transcodage utilisé"
+      },
+      "last_backup": {
+        "name": "Dernière sauvegarde"
+      },
+      "watch_provider_sync_errors": {
+        "name": "Erreurs de synchronisation"
+      }
+    },
+    "binary_sensor": {
+      "restart_required": {
+        "name": "Redémarrage requis"
+      },
+      "scanning": {
+        "name": "Analyse en cours"
+      },
+      "dependency_problem": {
+        "name": "Problème de dépendance"
+      },
+      "backup_problem": {
+        "name": "Problème de sauvegarde"
+      }
+    },
+    "button": {
+      "create_backup": {
+        "name": "Créer une sauvegarde"
+      },
+      "scan_library": {
+        "name": "Analyser {library_name}"
       }
     }
   }

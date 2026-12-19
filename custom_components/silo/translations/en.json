@@ -3,14 +3,14 @@
     "step": {
       "user": {
         "title": "Silo server",
-        "description": "Enter the URL of your Silo server and an unscoped API key owned by an administrator account. Playback sessions are read from the administrator API, so a scoped key is refused by the server.",
+        "description": "Enter the URL of your Silo server and an administrator API key (scoped with `admin:monitor:read` + `admin:sessions:control`, or an unscoped administrator key).",
         "data": {
           "url": "Server URL",
           "api_key": "API key",
           "verify_ssl": "Verify the TLS certificate"
         },
         "data_description": {
-          "api_key": "Created in Silo under Administration → API keys. It must belong to an administrator account."
+          "api_key": "Created in Silo under Administration → API keys. Grant `admin:monitor:read` (and `admin:sessions:control` for playback controls), or use an unscoped administrator key."
         }
       },
       "reauth_confirm": {
@@ -18,6 +18,18 @@
         "description": "The API key used for {url} was refused. Enter a new key.",
         "data": {
           "api_key": "API key"
+        }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Silo",
+        "description": "Update the server URL, TLS certificate verification, or API key. Leave the API key empty to keep the current one.",
+        "data": {
+          "url": "Server URL",
+          "api_key": "API key",
+          "verify_ssl": "Verify the TLS certificate"
+        },
+        "data_description": {
+          "api_key": "Optional. Leave empty to keep the existing API key."
         }
       }
     },
@@ -31,7 +43,9 @@
     },
     "abort": {
       "already_configured": "This Silo server is already configured.",
-      "reauth_successful": "The API key was updated."
+      "reauth_successful": "The API key was updated.",
+      "reconfigure_successful": "The Silo server configuration was updated.",
+      "wrong_server": "This URL points to a different Silo server than the one configured in this entry."
     }
   },
   "options": {
@@ -45,7 +59,7 @@
           "exclude_users": "Ignore these users"
         },
         "data_description": {
-          "update_interval": "Live sessions are polled: Silo does not expose its event socket to API keys.",
+          "update_interval": "Live sessions use realtime WebSocket push when available and fall back to polling at this interval (in seconds).",
           "include_users": "Comma-separated account names. Leave empty to watch every account.",
           "exclude_users": "Comma-separated account names to ignore."
         }
@@ -56,6 +70,12 @@
     "sensor": {
       "watching": {
         "name": "Watching"
+      },
+      "transcoding": {
+        "name": "Transcoding"
+      },
+      "stream_bandwidth": {
+        "name": "Stream bandwidth"
       },
       "movies": {
         "name": "Movies"
@@ -71,6 +91,61 @@
       },
       "storage": {
         "name": "Storage"
+      },
+      "requests_pending": {
+        "name": "Pending requests"
+      },
+      "requests_in_progress": {
+        "name": "Requests in progress"
+      },
+      "requests_failed": {
+        "name": "Failed requests"
+      },
+      "errors_24h": {
+        "name": "Errors (24h)"
+      },
+      "warnings_24h": {
+        "name": "Warnings (24h)"
+      },
+      "gpu_sessions": {
+        "name": "GPU sessions"
+      },
+      "gpu_video_busy": {
+        "name": "GPU video busy"
+      },
+      "gpu_vram_used": {
+        "name": "GPU VRAM used"
+      },
+      "transcode_scratch_used": {
+        "name": "Transcode scratch used"
+      },
+      "last_backup": {
+        "name": "Last backup"
+      },
+      "watch_provider_sync_errors": {
+        "name": "Watch provider sync errors"
+      }
+    },
+    "binary_sensor": {
+      "restart_required": {
+        "name": "Restart required"
+      },
+      "scanning": {
+        "name": "Scanning"
+      },
+      "dependency_problem": {
+        "name": "Dependency problem"
+      },
+      "backup_problem": {
+        "name": "Backup problem"
+      }
+    },
+    "button": {
+      "create_backup": {
+        "name": "Create backup"
+      },
+      "scan_library": {
+        "name": "Scan {library_name}"
       }
     }
   }

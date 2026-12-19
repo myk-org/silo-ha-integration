@@ -30,6 +30,7 @@ from .api import (
     SiloError,
     SiloPermissionError,
     SiloUnsupportedApiError,
+    async_resolve_server_id,
 )
 from .const import (
     CONF_API_KEY,
@@ -62,7 +63,7 @@ def normalize_url(value: str) -> str:
     return f"{parsed.scheme}://{parsed.host}{port}"
 
 
-class SiloConfigFlow(ConfigFlow, domain=DOMAIN):
+class SiloConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
     """Ask for the server URL and an administrator API key."""
 
     VERSION = 1
@@ -168,6 +169,75 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Update the server URL, TLS setting, or API key for an existing entry."""
+        errors: dict[str, str] = {}
+        entry = self._get_reconfigure_entry()
+        current_url = str(entry.data[CONF_URL])
+        current_verify_ssl = bool(entry.data.get(CONF_VERIFY_SSL, True))
+
+        if user_input is not None:
+            current_url = str(user_input[CONF_URL])
+            current_verify_ssl = bool(user_input.get(CONF_VERIFY_SSL, True))
+            try:
+                url = normalize_url(current_url)
+            except ValueError:
+                errors[CONF_URL] = "invalid_url"
+            else:
+                raw_key = str(user_input.get(CONF_API_KEY) or "").strip()
+                api_key = raw_key or str(entry.data[CONF_API_KEY])
+                try:
+                    server_id = await self._async_validate(
+                        url, api_key, current_verify_ssl
+                    )
+                except SiloAuthError:
+                    errors["base"] = "invalid_auth"
+                except SiloPermissionError:
+                    errors["base"] = "not_admin"
+                except SiloUnsupportedApiError:
+                    errors["base"] = "unsupported_api"
+                except SiloConnectionError:
+                    errors["base"] = "cannot_connect"
+                except SiloError as err:
+                    _LOGGER.debug("Unexpected Silo error during reconfigure: %s", err)
+                    errors["base"] = "unknown"
+                else:
+                    if (
+                        server_id
+                        and entry.unique_id
+                        and not entry.unique_id.startswith(("http://", "https://"))
+                        and entry.unique_id != server_id
+                    ):
+                        return self.async_abort(reason="wrong_server")
+                    return self.async_update_reload_and_abort(
+                        entry,
+                        title=_entry_title(url),
+                        data={
+                            CONF_URL: url,
+                            CONF_API_KEY: api_key,
+                            CONF_VERIFY_SSL: current_verify_ssl,
+                        },
+                        reason="reconfigure_successful",
+                    )
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_URL, default=current_url): cv.string,
+                    vol.Optional(CONF_API_KEY): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    ),
+                    vol.Optional(
+                        CONF_VERIFY_SSL, default=current_verify_ssl
+                    ): cv.boolean,
+                }
+            ),
+            errors=errors,
+        )
+
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
@@ -184,14 +254,7 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):
         # The administrator session view is the one read this integration
         # cannot work without; a non-admin key is refused here.
         await client.async_session_capabilities()
-        try:
-            capabilities = await client.async_playback_capabilities()
-        except SiloError:
-            return None
-        value = capabilities.get("installation_id")
-        if isinstance(value, str) and value:
-            return value
-        return None
+        return await async_resolve_server_id(client)
 
 
 class SiloOptionsFlow(OptionsFlow):

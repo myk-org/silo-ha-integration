@@ -19,6 +19,17 @@ UPDATE_INTERVAL_CHOICES: Final = (2, 5, 10, 15, 30, 60, 120, 300)
 
 # Statistics are far less volatile than live sessions.
 STATS_REFRESH_SECONDS: Final = 300
+OPERATIONAL_REFRESH_SECONDS: Final = 60
+
+# Realtime event websocket protocol and subscribed channels.
+WS_PROTOCOL: Final = "silo.events.v2"
+WS_CHANNELS: Final[tuple[str, ...]] = ("sessions", "scans", "tasks")
+
+# Home Assistant bus events fired on playback session transitions.
+EVENT_SESSION_STARTED: Final = "silo_session_started"
+EVENT_SESSION_STOPPED: Final = "silo_session_stopped"
+EVENT_SESSION_PAUSED: Final = "silo_session_paused"
+EVENT_SESSION_RESUMED: Final = "silo_session_resumed"
 
 # Delivery acknowledgement deadline the server applies to sequenced commands.
 COMMAND_DEADLINE_MS: Final = 3000
@@ -35,7 +46,6 @@ CONF_UPDATE_INTERVAL: Final = "update_interval"
 CONF_INCLUDE_USERS: Final = "include_users"
 CONF_EXCLUDE_USERS: Final = "exclude_users"
 CONF_ENABLE_SENSORS: Final = "enable_sensors"
-CONF_PROFILE_ID: Final = "profile_id"
 
 DEFAULT_ENABLE_SENSORS: Final = True
 

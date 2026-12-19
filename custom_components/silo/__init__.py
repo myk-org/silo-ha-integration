@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .api import (
@@ -19,17 +20,24 @@ from .api import (
     SiloError,
     SiloPermissionError,
     SiloUnsupportedApiError,
+    async_resolve_server_id,
 )
 from .const import CONF_API_KEY, CONF_URL, CONF_VERIFY_SSL, DOMAIN
 from .coordinator import SiloCoordinator, SiloRuntimeData
 from .models import SiloServerInfo
 from .services import async_setup_services
+from .ws import SiloWebSocketClient
 
 _LOGGER = logging.getLogger(__name__)
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-PLATFORMS: list[Platform] = [Platform.MEDIA_PLAYER, Platform.SENSOR]
+PLATFORMS: list[Platform] = [
+    Platform.BINARY_SENSOR,
+    Platform.BUTTON,
+    Platform.MEDIA_PLAYER,
+    Platform.SENSOR,
+]
 
 type SiloConfigEntry = ConfigEntry[SiloRuntimeData]
 
@@ -56,8 +64,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: SiloConfigEntry) -> bool
     except SiloError as err:
         raise ConfigEntryNotReady(str(err)) from err
 
-    installation_id = await _async_installation_id(client)
-    if installation_id is None:
+    resolved_id = await async_resolve_server_id(client)
+    if resolved_id is not None:
+        if _async_migrate_installation_id(hass, entry, resolved_id):
+            installation_id = resolved_id
+        else:
+            installation_id = entry.unique_id or resolved_id
+    else:
         # Without the persisted installation id the server cannot be
         # distinguished from another one behind the same URL.
         installation_id = entry.unique_id or entry.entry_id
@@ -99,17 +112,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: SiloConfigEntry) -> bool
     await coordinator.async_load_capabilities()
     await coordinator.async_config_entry_first_refresh()
 
+    ws = SiloWebSocketClient(
+        hass,
+        client,
+        on_event=coordinator.invalidate_channel,
+        on_state_change=coordinator.set_ws_connected,
+    )
     entry.runtime_data = SiloRuntimeData(
-        client=client, coordinator=coordinator, server=server
+        client=client, coordinator=coordinator, server=server, ws=ws
     )
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    ws.async_start()
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: SiloConfigEntry) -> bool:
     """Unload a config entry."""
+    runtime = entry.runtime_data
+    if runtime.ws is not None:
+        await runtime.ws.async_stop()
+    runtime.coordinator.async_shutdown_ws()
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
@@ -143,14 +167,64 @@ async def _async_update_listener(hass: HomeAssistant, entry: SiloConfigEntry) ->
     await hass.config_entries.async_reload(entry.entry_id)
 
 
-async def _async_installation_id(client: SiloClient) -> str | None:
-    """Read the persisted server installation id, when it is exposed."""
-    try:
-        capabilities = await client.async_playback_capabilities()
-    except SiloError as err:
-        _LOGGER.debug("Silo did not expose a playback installation id: %s", err)
-        return None
-    value = capabilities.get("installation_id")
-    if isinstance(value, str) and value:
-        return value
-    return None
+def _async_migrate_installation_id(
+    hass: HomeAssistant, entry: SiloConfigEntry, new_id: str
+) -> bool:
+    """Migrate entry, entity, and device identifiers when server_id changes."""
+    old_id = entry.unique_id
+    if not old_id or old_id == new_id:
+        return True
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if other.entry_id != entry.entry_id and other.unique_id == new_id:
+            _LOGGER.warning(
+                "Skipping Silo server_id migration to %s: already owned by entry %s",
+                new_id,
+                other.entry_id,
+            )
+            return False
+
+    hass.config_entries.async_update_entry(entry, unique_id=new_id)
+
+    old_prefix = f"{old_id}:"
+    new_prefix = f"{new_id}:"
+
+    entity_registry = er.async_get(hass)
+    for entity_entry in er.async_entries_for_config_entry(
+        entity_registry, entry.entry_id
+    ):
+        if entity_entry.unique_id.startswith(old_prefix):
+            updated_uid = (
+                f"{new_prefix}{entity_entry.unique_id.removeprefix(old_prefix)}"
+            )
+            entity_registry.async_update_entity(
+                entity_entry.entity_id, new_unique_id=updated_uid
+            )
+
+    device_registry = dr.async_get(hass)
+    for device_entry in dr.async_entries_for_config_entry(
+        device_registry, entry.entry_id
+    ):
+        new_identifiers: set[tuple[str, str]] = set()
+        changed = False
+        for domain, identifier in device_entry.identifiers:
+            if domain == DOMAIN and identifier == old_id:
+                new_identifiers.add((domain, new_id))
+                changed = True
+            elif domain == DOMAIN and identifier.startswith(old_prefix):
+                rest = identifier.removeprefix(old_prefix)
+                new_identifiers.add((domain, f"{new_prefix}{rest}"))
+                changed = True
+            else:
+                new_identifiers.add((domain, identifier))
+        if changed:
+            device_registry.async_update_device(
+                device_entry.id, new_identifiers=new_identifiers
+            )
+
+    _LOGGER.info(
+        "Migrated Silo config entry %s server_id from %s to %s",
+        entry.entry_id,
+        old_id,
+        new_id,
+    )
+    return True

@@ -12,6 +12,7 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_API_KEY, CONF_URL, CONF_VERIFY_SSL
 
 TO_REDACT = {CONF_API_KEY}
+TO_REDACT_BACKUP = {"key_check", "location", "path", "secret", "password", "token"}
 TO_REDACT_SESSION = {
     "client_ip",
     "username",
@@ -42,8 +43,25 @@ async def async_get_config_entry_diagnostics(
             "update_interval": str(coordinator.update_interval),
             "command_actions": sorted(data.command_actions) if data else [],
             "sensors_enabled": coordinator.sensors_enabled,
+            "ws_connected": data.ws_connected if data else coordinator.ws_connected,
         },
         "stats": dict(data.stats) if data and data.stats else None,
+        "request_counts": (
+            dict(data.request_counts) if data and data.request_counts else None
+        ),
+        "server_status": (
+            dict(data.server_status) if data and data.server_status else None
+        ),
+        "autoscan_status": (
+            dict(data.autoscan_status) if data and data.autoscan_status else None
+        ),
+        "backups": (
+            async_redact_data(dict(data.backups), TO_REDACT_BACKUP)
+            if data and data.backups
+            else None
+        ),
+        "libraries_count": len(data.libraries) if data else 0,
+        "devices_count": len(data.devices_by_id) if data else 0,
         "sessions": [
             async_redact_data(dict(session.raw), TO_REDACT_SESSION)
             for session in data.sessions

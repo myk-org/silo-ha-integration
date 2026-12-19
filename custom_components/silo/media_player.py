@@ -45,7 +45,7 @@ from .const import (
 )
 from .coordinator import SiloCoordinator, SiloRuntimeData
 from .entity import SiloEntity
-from .models import SiloSession, strip_version
+from .models import SiloDeviceInfo, SiloSession, SiloSnapshot, strip_version
 from .services import (
     SEND_MESSAGE_SCHEMA,
     SERVICE_SEND_MESSAGE,
@@ -274,12 +274,25 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
         if session is None:
             # A restored entity keeps its existing device untouched.
             return DeviceInfo(identifiers=identifiers)
+        data = self.coordinator.data
+        device_row = (
+            data.devices_by_id.get(session.device_id)
+            if data is not None and session.device_id
+            else None
+        )
+        model = (
+            (device_row.device_name if device_row and device_row.device_name else None)
+            or session.platform_label
+            or session.client_name
+        )
         return DeviceInfo(
             identifiers=identifiers,
-            name=session.display_name,
+            name=_disambiguated_device_name(session, data, device_row),
             manufacturer=MANUFACTURER,
-            model=session.platform_label or session.client_name,
+            model=model,
+            serial_number=session.device_id,
             sw_version=session.client_version,
+            via_device=(DOMAIN, self.server.installation_id),
         )
 
     @property
@@ -369,7 +382,9 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
     def media_position_updated_at(self):
         """Return when the position was reported, so HA can extrapolate."""
         session = self.session
-        return session.updated_at if session is not None else None
+        if session is None:
+            return None
+        return session.position_updated_at or session.updated_at
 
     @property
     def media_image_url(self) -> str | None:
@@ -385,10 +400,17 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
         session = self.session
         if session is None:
             return {}
+        data = self.coordinator.data
+        device_row = (
+            data.devices_by_id.get(session.device_id)
+            if data is not None and session.device_id
+            else None
+        )
         attributes: dict[str, Any] = {}
         for key, value in (
             ("session_id", session.session_id),
             ("device_id", session.device_id),
+            ("device_name", device_row.device_name if device_row else None),
             ("username", session.username),
             ("profile_name", session.profile_name),
             ("client_label", session.client_label),
@@ -399,6 +421,17 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
             ("platform", session.platform_label),
             ("play_method", session.play_method),
             ("effective_play_method", session.effective_play_method),
+            ("video_decision", session.video_decision),
+            ("audio_decision", session.audio_decision),
+            ("transcode_audio", session.transcode_audio),
+            ("tone_map_mode", session.tone_map_mode),
+            (
+                "adaptation_reasons",
+                list(session.adaptation_reasons)
+                if session.adaptation_reasons
+                else None,
+            ),
+            ("subtitle", dict(session.subtitle) if session.subtitle else None),
             ("stream_location", session.stream_location),
             ("node_display_name", session.node_display_name),
             ("transcode_hw_accel", session.transcode_hw_accel),
@@ -406,6 +439,10 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
             ("source_video_resolution", session.source_video_resolution),
             ("source_audio_codec", session.source_audio_codec),
             ("source_audio_channels", session.source_audio_channels),
+            ("source_audio_language", session.source_audio_language),
+            ("source_audio_layout", session.source_audio_layout),
+            ("source_audio_title", session.source_audio_title),
+            ("source_container", session.source_container),
             ("source_bitrate_kbps", session.source_bitrate_kbps),
             ("stream_bitrate_kbps", session.stream_bitrate_kbps),
             ("target_video_codec", session.target_video_codec),
@@ -469,3 +506,33 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
     async def async_terminate_session(self, reason: str | None = None) -> None:
         """Revoke the session's playback authority."""
         await self._async_send(ACTION_TERMINATE, reason=reason)
+
+
+def _disambiguated_device_name(
+    session: SiloSession,
+    data: SiloSnapshot | None,
+    device_row: SiloDeviceInfo | None,
+) -> str:
+    """Append a short device id suffix only when sibling devices collide."""
+    name = session.display_name
+    if data is None or not session.device_id:
+        return name
+    collides = any(
+        other.device_id != session.device_id and other.display_name == name
+        for other in data.sessions
+    )
+    if (
+        not collides
+        and device_row is not None
+        and (device_row.device_name or device_row.device_platform)
+    ):
+        collides = any(
+            other.device_id != session.device_id
+            and other.user_id == session.user_id
+            and other.device_name == device_row.device_name
+            and other.device_platform == device_row.device_platform
+            for other in data.devices_by_id.values()
+        )
+    if collides:
+        return f"{name} · {session.device_id[:4]}"
+    return name
