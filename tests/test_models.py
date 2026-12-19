@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import re
+from datetime import UTC, datetime
 
 import pytest
-from custom_components.silo.models import SiloSession, SiloSnapshot
+from custom_components.silo.models import (
+    SiloDeviceInfo,
+    SiloLibrary,
+    SiloSession,
+    SiloSnapshot,
+)
 
 from . import data
 
@@ -215,7 +221,7 @@ def test_device_id_extends_the_client_key():
     assert first.client_key.endswith(":front_room")
     # A payload without a device id keeps the pre-device key untouched.
     assert legacy.device_id is None
-    assert legacy.client_key == "v1:7:silo_web:macos"
+    assert legacy.client_key == "v1:7:silo_web:macos"  # pragma: allowlist secret
 
 
 def test_client_names_are_url_decoded():
@@ -250,3 +256,170 @@ def test_snapshot_keeps_the_newest_session_per_client():
     assert len(snapshot.sessions) == 2
     assert snapshot.sessions_by_key[older.client_key].session_id == "2"
     assert snapshot.command_actions == frozenset({"pause"})
+
+
+def test_position_updated_at_is_parsed():
+    """The dedicated position timestamp is kept alongside updated_at."""
+    session = SiloSession.from_payload(
+        data.movie_session(position_updated_at="2026-10-26T20:35:20.000Z")
+    )
+
+    assert session is not None
+    assert session.position_updated_at == datetime(2026, 10, 26, 20, 35, 20, tzinfo=UTC)
+    assert session.updated_at is not None
+    assert session.updated_at < session.position_updated_at
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ("Silo Android TV", "tristan · Silo Android TV"),
+        ("Silo iPhone", "Tristan · Silo iPhone (iOS)"),
+        ("Silo", "tristan · Silo (macOS)"),
+    ],
+)
+def test_display_name_does_not_repeat_the_platform(overrides, expected):
+    """A label that already names the platform is not suffixed again."""
+    platform = {
+        "Silo Android TV": "android-tv",
+        "Silo iPhone": "iOS",
+        "Silo": None,
+    }[overrides]
+    session = SiloSession.from_payload(
+        data.movie_session(
+            username="tristan" if overrides != "Silo iPhone" else "Tristan",
+            device_id="dev-1" if overrides != "Silo" else None,
+            device_platform=platform,
+            client_name=overrides,
+            client_label=overrides,
+        )
+    )
+
+    assert session is not None
+    assert session.display_name == expected
+
+
+@pytest.mark.parametrize(
+    ("device_platform", "platform"),
+    [
+        ("android-tv", "android"),
+        ("Android TV", "android"),
+        ("iOS", "ios"),
+        ("iPadOS 26", "ios"),
+        ("Apple TV", "appletv"),
+        ("Fire TV", "firetv"),
+        ("macOS", "macos"),
+        ("Windows", "windows"),
+        ("Linux", "linux"),
+        ("radios", "macos"),  # word-level match: "radios" is not iOS
+    ],
+)
+def test_device_platform_classification(device_platform, platform):
+    """A structured device_platform classifies without touching the labels."""
+    session = SiloSession.from_payload(
+        data.movie_session(device_platform=device_platform)
+    )
+
+    assert session is not None
+    assert session.platform == platform
+
+
+def test_playback_flags():
+    """Transcode and stream location derive from the reported fields."""
+    direct = SiloSession.from_payload(data.movie_session())
+    transcode = SiloSession.from_payload(data.episode_session())
+    assert direct is not None
+    assert transcode is not None
+
+    assert direct.is_transcoding is False
+    assert direct.is_local is True
+    assert direct.is_remote is False
+    assert transcode.is_transcoding is True
+    assert transcode.is_local is False
+    assert transcode.is_remote is True
+
+
+def test_transcode_and_source_fields_are_parsed():
+    """The v0.4.0 stream detail fields survive the parse."""
+    session = SiloSession.from_payload(
+        data.episode_session(
+            video_decision="transcode",
+            audio_decision="transcode",
+            transcode_audio=True,
+            tone_map_mode="always",
+            adaptation_reasons=["subtitle", " bandwidth ", ""],
+            subtitle={"language": "fr", "codec": "srt", "forced": False},
+            source_audio_language="fr",
+            source_audio_layout="5.1",
+            source_audio_title="Français 5.1",
+            source_container="mkv",
+        )
+    )
+
+    assert session is not None
+    assert session.video_decision == "transcode"
+    assert session.audio_decision == "transcode"
+    assert session.transcode_audio is True
+    assert session.tone_map_mode == "always"
+    assert session.adaptation_reasons == ("subtitle", "bandwidth")
+    assert session.subtitle == {"language": "fr", "codec": "srt", "forced": False}
+    assert session.source_audio_language == "fr"
+    assert session.source_audio_layout == "5.1"
+    assert session.source_audio_title == "Français 5.1"
+    assert session.source_container == "mkv"
+    # The source fields stay None when the server reports none.
+    bare = SiloSession.from_payload(data.movie_session())
+    assert bare is not None
+    assert bare.video_decision is None
+    assert bare.transcode_audio is False
+    assert bare.subtitle is None
+    assert bare.source_container is None
+    assert bare.adaptation_reasons == ()
+
+
+def test_device_info_from_payload():
+    """Device rows need both identifiers, and decode the optional names."""
+    device = SiloDeviceInfo.from_payload(
+        data.device_payload(device_id="front-room", device_platform="android-tv")
+    )
+    assert device is not None
+    assert device.user_id == "7"
+    assert device.device_id == "front-room"
+    assert device.device_name == "Shield TV"
+    assert device.device_platform == "android-tv"
+
+    assert SiloDeviceInfo.from_payload({"user_id": "7"}) is None
+    assert SiloDeviceInfo.from_payload({"device_id": "front-room"}) is None
+
+
+@pytest.mark.parametrize(
+    ("library_id", "expected_id"),
+    [("3", "3"), (3, "3"), (True, None)],
+)
+def test_library_from_payload_ids(library_id, expected_id):
+    """Library ids arrive as strings or ints; booleans are refused."""
+    library = SiloLibrary.from_payload(data.library_payload(library_id=library_id))
+    if expected_id is None:
+        assert library is None
+    else:
+        assert library is not None
+        assert library.id == expected_id
+
+
+def test_library_from_payload_fields():
+    """Libraries parse their type, enabled flag and last scan instant."""
+    library = SiloLibrary.from_payload(data.library_payload())
+    assert library is not None
+    assert library.name == "Movies"
+    assert library.type == "movie"
+    assert library.enabled is True
+    assert library.last_scanned_at == datetime(2026, 10, 26, 18, 30, tzinfo=UTC)
+
+    disabled = SiloLibrary.from_payload(
+        data.library_payload(library_id="4", name="Series", enabled=False)
+    )
+    assert disabled is not None
+    assert disabled.enabled is False
+
+    assert SiloLibrary.from_payload({"id": "3"}) is None
+    assert SiloLibrary.from_payload({"name": "Movies"}) is None

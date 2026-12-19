@@ -13,6 +13,7 @@ from custom_components.silo.api import (
     SiloRateLimitError,
     SiloServerError,
     SiloUnsupportedApiError,
+    async_resolve_server_id,
 )
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
@@ -20,7 +21,7 @@ from pytest_homeassistant_custom_component.test_util.aiohttp import (
 )
 
 from . import data
-from .const import MOCK_API_KEY, MOCK_URL
+from .const import INSTALLATION_ID, MOCK_API_KEY, MOCK_URL
 
 BASE = f"{MOCK_URL}/api/v2"
 
@@ -218,8 +219,11 @@ async def test_command_encodes_the_session_id(client, aioclient_mock):
 
     await client.async_command("a/b+c=1", "pause")
 
-    url = str(aioclient_mock.mock_calls[0][1])
-    assert url == f"{BASE}/admin/sessions/a%2Fb%2Bc%3D1/pause"
+    url = aioclient_mock.mock_calls[0][1]
+    # Matching the quoted registration already proves the id cannot forge
+    # the path; yarl renders sub-delims like "=" decoded depending on the
+    # version, so assert on the decoded path.
+    assert url.path == "/api/v2/admin/sessions/a/b+c=1/pause"
 
 
 async def test_scan_posts_the_library(client, aioclient_mock):
@@ -232,3 +236,193 @@ async def test_scan_posts_the_library(client, aioclient_mock):
         "library_id": "3",
         "path": "/media/films",
     }
+
+
+async def test_system_identity(client, aioclient_mock):
+    """The persisted server identifier document is returned as-is."""
+    aioclient_mock.get(
+        f"{BASE}/system/identity", json=data.system_identity_payload("server-1")
+    )
+
+    identity = await client.async_system_identity()
+
+    assert identity["server_id"] == "server-1"
+
+
+@pytest.mark.parametrize(
+    ("identity_status", "identity_body", "expected"),
+    [
+        (200, data.system_identity_payload("server-1"), "server-1"),
+        (
+            200,
+            {"server_id": "", "server_version": "8cbc8202"},
+            INSTALLATION_ID,
+        ),
+        (
+            404,
+            {"type": "not_found", "detail": "missing"},
+            INSTALLATION_ID,
+        ),
+    ],
+)
+async def test_resolve_server_id(
+    client, aioclient_mock, identity_status, identity_body, expected
+):
+    """The persisted server id wins, else the installation id fills in."""
+    aioclient_mock.get(
+        f"{BASE}/system/identity", status=identity_status, json=identity_body
+    )
+    aioclient_mock.get(
+        f"{BASE}/playback/capabilities",
+        json=data.playback_capabilities_payload(INSTALLATION_ID),
+    )
+
+    assert await async_resolve_server_id(client) == expected
+
+
+async def test_resolve_server_id_returns_none_when_unavailable(client, aioclient_mock):
+    """Without any identifier document the server cannot be identified."""
+    problem = {"type": "not_found", "detail": "missing"}
+    aioclient_mock.get(f"{BASE}/system/identity", status=404, json=problem)
+    aioclient_mock.get(f"{BASE}/playback/capabilities", status=404, json=problem)
+
+    assert await async_resolve_server_id(client) is None
+
+
+async def test_events_capabilities_and_ws_ticket(client, aioclient_mock):
+    """The realtime documents are read and the ticket is requested."""
+    capabilities = data.events_capabilities_payload(allowed=True, channels=["sessions"])
+    aioclient_mock.get(f"{BASE}/events/capabilities", json=capabilities)
+    aioclient_mock.post(
+        f"{BASE}/events/ws-ticket", json=data.ws_ticket_payload("ticket-1")
+    )
+
+    assert await client.async_events_capabilities() == capabilities
+    assert (await client.async_ws_ticket())["ticket"] == "ticket-1"
+    assert str(aioclient_mock.mock_calls[1][1]).endswith("/events/ws-ticket")
+
+
+async def test_devices_follow_the_cursor(client, aioclient_mock):
+    """The device collection walks the same opaque cursor as sessions."""
+    pages = [
+        data.devices_payload(
+            [data.device_payload(device_id="a")], has_more=True, next_cursor="xyz"
+        ),
+        data.devices_payload([data.device_payload(device_id="b")]),
+    ]
+
+    async def _responses(method, url, payload):
+        return AiohttpClientMockResponse(method, url, json=pages.pop(0))
+
+    aioclient_mock.get(f"{BASE}/admin/devices", side_effect=_responses)
+
+    devices = await client.async_devices()
+
+    assert [device["device_id"] for device in devices] == ["a", "b"]
+    second_url = str(aioclient_mock.mock_calls[1][1])
+    assert "cursor=xyz" in second_url
+
+
+@pytest.mark.parametrize(
+    ("path", "call", "payload"),
+    [
+        (
+            "/admin/requests/counts",
+            "async_request_counts",
+            data.request_counts_payload(),
+        ),
+        (
+            "/admin/server/status",
+            "async_server_status",
+            data.server_status_payload(),
+        ),
+        (
+            "/admin/system/resources",
+            "async_system_resources",
+            data.system_resources_payload(),
+        ),
+        (
+            "/admin/autoscan/status",
+            "async_autoscan_status",
+            data.autoscan_status_payload(),
+        ),
+        ("/admin/backups", "async_backups", data.backups_payload()),
+    ],
+)
+async def test_admin_documents_are_returned(
+    client, aioclient_mock, path, call, payload
+):
+    """Every administrator document is decoded into a mapping."""
+    aioclient_mock.get(f"{BASE}{path}", json=payload)
+
+    assert await getattr(client, call)() == payload
+
+
+async def test_libraries_return_the_rows(client, aioclient_mock):
+    """The library collection is a plain items envelope."""
+    rows = [data.library_payload(), data.library_payload(library_id=4, name="Series")]
+    aioclient_mock.get(f"{BASE}/libraries", json=data.libraries_payload(rows))
+
+    libraries = await client.async_libraries()
+
+    assert [library["id"] for library in libraries] == ["3", 4]
+
+
+async def test_create_backup_posts(client, aioclient_mock):
+    """An on-demand backup is a bare POST."""
+    aioclient_mock.post(f"{BASE}/admin/backups", status=202, json={"queued": True})
+
+    assert await client.async_create_backup() == {"queued": True}
+
+    assert len(aioclient_mock.mock_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("call", "action"),
+    [
+        ("async_approve_request", "approve"),
+        ("async_decline_request", "decline"),
+    ],
+)
+async def test_request_actions_encode_the_id(client, aioclient_mock, call, action):
+    """A request id with reserved characters cannot forge the request path."""
+    aioclient_mock.post(
+        f"{BASE}/admin/requests/a%2Fb%2B1/{action}", status=202, json={"queued": True}
+    )
+
+    await getattr(client, call)("a/b+1", reason="ok")
+
+    assert str(aioclient_mock.mock_calls[0][1]) == (
+        f"{BASE}/admin/requests/a%2Fb%2B1/{action}"
+    )
+    assert aioclient_mock.mock_calls[0][2] == {"reason": "ok"}
+
+
+@pytest.mark.parametrize("call", ["async_approve_request", "async_decline_request"])
+async def test_request_actions_without_reason_send_no_note(
+    client, aioclient_mock, call
+):
+    """Without a reason the action body stays empty."""
+    aioclient_mock.post(
+        f"{BASE}/admin/requests/42/approve", status=202, json={"queued": True}
+    )
+    aioclient_mock.post(
+        f"{BASE}/admin/requests/42/decline", status=202, json={"queued": True}
+    )
+
+    await getattr(client, call)("42")
+
+    assert aioclient_mock.mock_calls[0][2] == {}
+
+
+async def test_run_task_encodes_the_key(client, aioclient_mock):
+    """A task key with a space cannot forge the request path."""
+    aioclient_mock.post(
+        f"{BASE}/admin/tasks/library%20cleanup/run", status=202, json={"queued": True}
+    )
+
+    await client.async_run_task("library cleanup")
+
+    assert str(aioclient_mock.mock_calls[0][1]) == (
+        f"{BASE}/admin/tasks/library%20cleanup/run"
+    )

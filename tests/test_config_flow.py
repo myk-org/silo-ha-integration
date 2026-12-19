@@ -15,7 +15,12 @@ from custom_components.silo.const import (
     CONF_VERIFY_SSL,
     DOMAIN,
 )
-from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER
+from homeassistant.config_entries import (
+    SOURCE_REAUTH,
+    SOURCE_RECONFIGURE,
+    SOURCE_USER,
+    ConfigEntryState,
+)
 from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -23,26 +28,59 @@ from . import data
 from .const import INSTALLATION_ID, MOCK_API_KEY, MOCK_URL
 
 BASE = f"{MOCK_URL}/api/v2"
+MOVED_URL = "http://moved.test"
+OTHER_URL = "http://other.test"
+OTHER_SERVER_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
 
 
-def _register_server(aioclient_mock, *, version: int = 2) -> None:
+def _register_server(
+    aioclient_mock,
+    *,
+    version: int = 2,
+    base: str = BASE,
+    identity_status: int = 200,
+    installation_id: str = INSTALLATION_ID,
+) -> None:
+    """Register a full fake Silo server, at an arbitrary base URL."""
     aioclient_mock.get(
-        f"{BASE}/system/info", json=data.system_info_payload(api_major=version)
+        f"{base}/system/info", json=data.system_info_payload(api_major=version)
     )
     aioclient_mock.get(
-        f"{BASE}/admin/sessions/capabilities",
+        f"{base}/system/identity",
+        status=identity_status,
+        json=data.system_identity_payload(installation_id),
+    )
+    aioclient_mock.get(
+        f"{base}/playback/capabilities",
+        json=data.playback_capabilities_payload(installation_id),
+    )
+    aioclient_mock.get(
+        f"{base}/admin/sessions/capabilities",
         json=data.session_capabilities_payload(),
     )
     aioclient_mock.get(
-        f"{BASE}/playback/capabilities", json=data.playback_capabilities_payload()
-    )
-    # The entry is set up as soon as the flow creates it.
-    aioclient_mock.get(
-        f"{BASE}/admin/sessions/command-capabilities",
+        f"{base}/admin/sessions/command-capabilities",
         json=data.command_capabilities_payload(),
     )
-    aioclient_mock.get(f"{BASE}/admin/sessions", json=data.sessions_payload([]))
-    aioclient_mock.get(f"{BASE}/admin/stats", json=data.stats_payload())
+    aioclient_mock.get(f"{base}/admin/sessions", json=data.sessions_payload([]))
+    aioclient_mock.get(f"{base}/admin/stats", json=data.stats_payload())
+    aioclient_mock.get(
+        f"{base}/events/capabilities",
+        json=data.events_capabilities_payload(),
+    )
+    aioclient_mock.get(
+        f"{base}/admin/requests/counts", json=data.request_counts_payload()
+    )
+    aioclient_mock.get(f"{base}/admin/server/status", json=data.server_status_payload())
+    aioclient_mock.get(
+        f"{base}/admin/system/resources", json=data.system_resources_payload()
+    )
+    aioclient_mock.get(
+        f"{base}/admin/autoscan/status", json=data.autoscan_status_payload()
+    )
+    aioclient_mock.get(f"{base}/admin/backups", json=data.backups_payload())
+    aioclient_mock.get(f"{base}/admin/devices", json=data.devices_payload([]))
+    aioclient_mock.get(f"{base}/libraries", json=data.libraries_payload([]))
 
 
 async def test_user_flow_creates_the_entry(hass, aioclient_mock):
@@ -120,7 +158,11 @@ async def test_user_flow_reports_a_refused_key(hass, aioclient_mock):
     )
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"],
-        {CONF_URL: MOCK_URL, CONF_API_KEY: "bad", CONF_VERIFY_SSL: False},
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: "bad",  # pragma: allowlist secret
+            CONF_VERIFY_SSL: False,
+        },
     )
 
     assert result["type"] is FlowResultType.FORM
@@ -195,13 +237,16 @@ async def test_reauth_updates_the_key(hass, silo, mock_config_entry):
     assert result["step_id"] == "reauth_confirm"
 
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_API_KEY: "sa_renewed"}
+        result["flow_id"],
+        {CONF_API_KEY: "sa_renewed"},  # pragma: allowlist secret
     )
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
-    assert mock_config_entry.data[CONF_API_KEY] == "sa_renewed"
+    assert (
+        mock_config_entry.data[CONF_API_KEY] == "sa_renewed"  # pragma: allowlist secret
+    )
     assert mock_config_entry.state is not None
 
 
@@ -276,6 +321,165 @@ async def test_duplicate_server_is_aborted(hass, aioclient_mock, mock_config_ent
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
+
+
+async def test_user_flow_uses_the_persisted_server_id(hass, aioclient_mock):
+    """The entry unique id is the /system/identity server id."""
+    _register_server(aioclient_mock, installation_id="server-1")
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_URL: MOCK_URL, CONF_API_KEY: MOCK_API_KEY, CONF_VERIFY_SSL: False},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == "server-1"
+
+
+async def test_user_flow_falls_back_to_the_installation_id(hass, aioclient_mock):
+    """Without /system/identity the playback capabilities carry the id."""
+    _register_server(aioclient_mock, identity_status=404)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_URL: MOCK_URL, CONF_API_KEY: MOCK_API_KEY, CONF_VERIFY_SSL: False},
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["result"].unique_id == INSTALLATION_ID
+
+
+async def _reconfigure(hass, entry, updates: dict) -> dict:
+    """Run the reconfigure flow on a set-up entry and return its result."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], updates)
+    await hass.async_block_till_done()
+    return result
+
+
+async def test_reconfigure_updates_url_and_tls_keeping_the_key(
+    hass, aioclient_mock, silo, mock_config_entry
+):
+    """A blank API key keeps the stored one; the server moved hosts."""
+    _register_server(aioclient_mock, base=f"{MOVED_URL}/api/v2")
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _reconfigure(
+        hass,
+        mock_config_entry,
+        {CONF_URL: MOVED_URL, CONF_API_KEY: "", CONF_VERIFY_SSL: True},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.data[CONF_URL] == MOVED_URL
+    assert mock_config_entry.data[CONF_API_KEY] == MOCK_API_KEY
+    assert mock_config_entry.data[CONF_VERIFY_SSL] is True
+    assert mock_config_entry.title == "Silo (moved.test)"
+    assert mock_config_entry.state is ConfigEntryState.LOADED
+
+
+async def test_reconfigure_updates_the_api_key(hass, silo, mock_config_entry):
+    """A filled API key replaces the stored one."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _reconfigure(
+        hass,
+        mock_config_entry,
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: "sa_renewed_key",  # pragma: allowlist secret
+            CONF_VERIFY_SSL: False,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert (
+        mock_config_entry.data[CONF_API_KEY]
+        == "sa_renewed_key"  # pragma: allowlist secret
+    )
+
+
+async def test_reconfigure_reports_an_invalid_url(hass, silo, mock_config_entry):
+    """A non-HTTP(S) URL is refused on reconfigure too."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_RECONFIGURE, "entry_id": mock_config_entry.entry_id},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_URL: "ftp://silo.test", CONF_API_KEY: "", CONF_VERIFY_SSL: False},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_URL: "invalid_url"}
+
+
+async def test_reconfigure_rejects_a_different_server(
+    hass, aioclient_mock, silo, mock_config_entry
+):
+    """Reconfiguring onto another installation aborts with wrong_server."""
+    _register_server(
+        aioclient_mock, base=f"{OTHER_URL}/api/v2", installation_id=OTHER_SERVER_ID
+    )
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _reconfigure(
+        hass,
+        mock_config_entry,
+        {CONF_URL: OTHER_URL, CONF_API_KEY: "", CONF_VERIFY_SSL: False},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "wrong_server"
+    assert mock_config_entry.data[CONF_URL] == MOCK_URL
+
+
+async def test_reconfigure_upgrades_a_legacy_url_unique_id(hass, silo, entry_factory):
+    """A pre-0.4.0 entry named after its URL adopts the persisted server id."""
+    entry = entry_factory(unique_id=MOCK_URL)
+    entry.add_to_hass(hass)
+
+    # A legacy URL unique id is not mistaken for another server, and the
+    # reload after the reconfigure migrates it to the persisted server id.
+    result = await _reconfigure(
+        hass,
+        entry,
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: "sa_renewed_key",  # pragma: allowlist secret
+            CONF_VERIFY_SSL: False,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.unique_id == INSTALLATION_ID
+    assert entry.data[CONF_API_KEY] == "sa_renewed_key"  # pragma: allowlist secret
 
 
 __all__ = ["MockConfigEntry"]

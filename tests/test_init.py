@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from datetime import timedelta
 
-from custom_components.silo.const import CONF_UPDATE_INTERVAL, DOMAIN
+from custom_components.silo.const import (
+    CONF_UPDATE_INTERVAL,
+    DOMAIN,
+    EVENT_SESSION_PAUSED,
+    EVENT_SESSION_RESUMED,
+    EVENT_SESSION_STARTED,
+    EVENT_SESSION_STOPPED,
+)
 from custom_components.silo.models import SiloSession
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import device_registry as dr
@@ -12,16 +19,26 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
+    async_capture_events,
     async_fire_time_changed,
 )
 
 from . import data
-from .const import INSTALLATION_ID
+from .const import INSTALLATION_ID, MOCK_URL
+
+LEGACY_KEY = "v1:7:silo_web:macos"
 
 
 async def _setup(hass, entry: MockConfigEntry) -> None:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+
+async def _refresh(hass, entry: MockConfigEntry) -> None:
+    """Poll the server once, outside the cached TTL windows."""
+    entry.runtime_data.coordinator._fetched_at.clear()
+    await entry.runtime_data.coordinator.async_refresh()
     await hass.async_block_till_done()
 
 
@@ -145,14 +162,24 @@ async def test_watching_sensor_and_statistics(hass, silo, mock_config_entry):
 
 
 async def test_sensors_can_be_disabled(hass, silo, entry_factory):
-    """The statistics sensors are optional."""
+    """Disabling the option keeps only the always-on stream sensors."""
     silo.sessions = []
     entry = entry_factory(options={"enable_sensors": False})
 
     await _setup(hass, entry)
 
-    # Only the now-playing counter is created.
-    assert len(hass.states.async_entity_ids("sensor")) == 1
+    registry = er.async_get(hass)
+    keys = sorted(
+        entry.unique_id
+        for entry in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if entry.domain == "sensor"
+    )
+    # The stream counters stay on; stats, requests and diagnostics go.
+    assert [key.rpartition(":")[2] for key in keys] == [
+        "stream_bandwidth",
+        "transcoding",
+        "watching",
+    ]
 
 
 async def test_refused_key_starts_reauth(hass, silo, mock_config_entry):
@@ -215,3 +242,116 @@ async def test_versioned_entity_is_renamed(hass, silo, mock_config_entry):
     assert renamed is not None
     assert renamed.name == "Tristan · Silo iPhone (iOS)"
     assert hass.states.get("media_player.tristan_silo_iphone_ios") is not None
+
+
+async def test_legacy_url_unique_id_is_migrated(hass, silo, entry_factory):
+    """A pre-0.4.0 entry keyed by URL adopts the server id everywhere."""
+    entry = entry_factory(unique_id=MOCK_URL)
+    entry.add_to_hass(hass)
+    entities = er.async_get(hass)
+    devices = dr.async_get(hass)
+
+    server_device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, MOCK_URL)},
+        name="Silo",
+    )
+    client_device = devices.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, f"{MOCK_URL}:{LEGACY_KEY}")},
+        name="tristan · Silo Web (macOS)",
+    )
+    entities.async_get_or_create(
+        "media_player",
+        DOMAIN,
+        f"{MOCK_URL}:{LEGACY_KEY}",
+        suggested_object_id="legacy_tristan",
+        config_entry=entry,
+        device_id=client_device.id,
+    )
+    silo.sessions = [data.movie_session()]
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # The entry, the entity and both devices carry the new id prefix.
+    assert entry.unique_id == INSTALLATION_ID
+    assert (
+        entities.async_get_entity_id(
+            "media_player", DOMAIN, f"{INSTALLATION_ID}:{LEGACY_KEY}"
+        )
+        == "media_player.legacy_tristan"
+    )
+    assert (
+        entities.async_get_entity_id("media_player", DOMAIN, f"{MOCK_URL}:{LEGACY_KEY}")
+        is None
+    )
+    # The migration rewrote the existing entity instead of adding a new one.
+    migrated_media_players = [
+        reg_entry
+        for reg_entry in er.async_entries_for_config_entry(entities, entry.entry_id)
+        if reg_entry.domain == "media_player"
+    ]
+    assert len(migrated_media_players) == 1
+    migrated_server = devices.async_get(server_device.id)
+    assert migrated_server is not None
+    assert (DOMAIN, INSTALLATION_ID) in migrated_server.identifiers
+    migrated_client = devices.async_get(client_device.id)
+    assert migrated_client is not None
+    assert (DOMAIN, f"{INSTALLATION_ID}:{LEGACY_KEY}") in migrated_client.identifiers
+    assert hass.states.get("media_player.legacy_tristan").state == "playing"
+
+
+async def test_migration_is_skipped_when_another_entry_owns_the_id(
+    hass, silo, entry_factory
+):
+    """A server id already owned by another entry is not taken over."""
+    current = entry_factory()
+    current.add_to_hass(hass)
+    legacy = entry_factory(unique_id=MOCK_URL)
+    legacy.add_to_hass(hass)
+    silo.sessions = []
+
+    assert await hass.config_entries.async_setup(legacy.entry_id)
+    await hass.async_block_till_done()
+
+    assert legacy.unique_id == MOCK_URL
+    assert current.unique_id == INSTALLATION_ID
+
+
+async def test_session_lifecycle_bus_events(hass, silo, mock_config_entry):
+    """Play/stop/pause/resume transitions fire bus events, the first load none."""
+    started = async_capture_events(hass, EVENT_SESSION_STARTED)
+    stopped = async_capture_events(hass, EVENT_SESSION_STOPPED)
+    paused = async_capture_events(hass, EVENT_SESSION_PAUSED)
+    resumed = async_capture_events(hass, EVENT_SESSION_RESUMED)
+
+    silo.sessions = []
+    await _setup(hass, mock_config_entry)
+    # The first poll is a baseline, not a transition.
+    assert started == []
+
+    silo.sessions = [data.movie_session()]
+    await _refresh(hass, mock_config_entry)
+    assert len(started) == 1
+    assert started[0].data["username"] == "tristan"
+    assert started[0].data["session_id"] == "10"
+    assert started[0].data["media_title"] == "Dune: Deuxième partie"
+    assert started[0].data["is_paused"] is False
+    assert stopped == []
+
+    silo.sessions = [data.movie_session(is_paused=True)]
+    await _refresh(hass, mock_config_entry)
+    assert len(paused) == 1
+    assert paused[0].data["session_id"] == "10"
+
+    silo.sessions = [data.movie_session()]
+    await _refresh(hass, mock_config_entry)
+    assert len(resumed) == 1
+    assert resumed[0].data["session_id"] == "10"
+
+    silo.sessions = []
+    await _refresh(hass, mock_config_entry)
+    assert len(stopped) == 1
+    assert stopped[0].data["username"] == "tristan"
+    assert len(started) == 1

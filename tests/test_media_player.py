@@ -177,6 +177,109 @@ async def test_device_id_is_exposed(hass, silo, mock_config_entry):
     assert state.attributes["device_id"] == "front-room"
 
 
+async def test_position_timestamp_prefers_position_updated_at(
+    hass, silo, mock_config_entry
+):
+    """HA extrapolates from the position timestamp, not the row update time."""
+    silo.sessions = [
+        data.movie_session(
+            position_updated_at="2026-10-26T20:35:20.000Z",
+            updated_at="2026-10-26T20:35:10.500Z",
+        )
+    ]
+    await _setup(hass, mock_config_entry)
+
+    updated_at = hass.states.get(_entity_id(hass)).attributes[
+        "media_position_updated_at"
+    ]
+
+    assert updated_at is not None
+    assert updated_at.isoformat() == "2026-10-26T20:35:20+00:00"
+
+
+async def test_device_links_to_the_server_with_model_and_serial(
+    hass, silo, mock_config_entry
+):
+    """The registry device carries the reported model and serial number."""
+    silo.devices = [
+        data.device_payload(device_id="front-room", device_name="Shield TV")
+    ]
+    silo.sessions = [data.movie_session(device_id="front-room")]
+    await _setup(hass, mock_config_entry)
+
+    registry = dr.async_get(hass)
+    entity_entry = er.async_get(hass).async_get(_entity_id(hass))
+    assert entity_entry is not None
+    device = registry.async_get(entity_entry.device_id)
+    assert device is not None
+    assert device.model == "Shield TV"
+    assert device.serial_number == "front-room"
+    server = registry.async_get(device.via_device_id)
+    assert server is not None
+    assert (DOMAIN, INSTALLATION_ID) in server.identifiers
+
+
+async def test_colliding_devices_are_disambiguated(hass, silo, mock_config_entry):
+    """Two identical clients are told apart by a short device id suffix."""
+    silo.sessions = [
+        data.movie_session(device_id="aaaa1111", session_id="1"),
+        data.movie_session(device_id="bbbb2222", session_id="2"),
+    ]
+    await _setup(hass, mock_config_entry)
+
+    registry = dr.async_get(hass)
+    names = set()
+    for entity_id in hass.states.async_entity_ids("media_player"):
+        entity_entry = er.async_get(hass).async_get(entity_id)
+        assert entity_entry is not None
+        device = registry.async_get(entity_entry.device_id)
+        assert device is not None
+        names.add(device.name_by_user or device.name)
+    assert names == {
+        "tristan · Silo Web (macOS) · aaaa",
+        "tristan · Silo Web (macOS) · bbbb",
+    }
+
+
+async def test_extra_state_attributes_expose_stream_details(
+    hass, silo, mock_config_entry
+):
+    """The v0.4.0 transcode and source fields are exposed on the player."""
+    silo.devices = [
+        data.device_payload(device_id="front-room", device_name="Shield TV")
+    ]
+    silo.sessions = [
+        data.episode_session(
+            device_id="front-room",
+            video_decision="transcode",
+            audio_decision="transcode",
+            transcode_audio=True,
+            tone_map_mode="auto",
+            adaptation_reasons=["bandwidth", "subtitle"],
+            subtitle={"language": "fr", "codec": "srt"},
+            source_audio_language="fr",
+            source_audio_layout="5.1",
+            source_audio_title="Français 5.1",
+            source_container="mkv",
+        )
+    ]
+    await _setup(hass, mock_config_entry)
+
+    attributes = hass.states.get(_entity_id(hass, "pauline")).attributes
+
+    assert attributes["device_name"] == "Shield TV"
+    assert attributes["video_decision"] == "transcode"
+    assert attributes["audio_decision"] == "transcode"
+    assert attributes["transcode_audio"] is True
+    assert attributes["tone_map_mode"] == "auto"
+    assert attributes["adaptation_reasons"] == ["bandwidth", "subtitle"]
+    assert attributes["subtitle"] == {"language": "fr", "codec": "srt"}
+    assert attributes["source_audio_language"] == "fr"
+    assert attributes["source_audio_layout"] == "5.1"
+    assert attributes["source_audio_title"] == "Français 5.1"
+    assert attributes["source_container"] == "mkv"
+
+
 async def test_migration_preserves_user_renames(hass, silo, mock_config_entry):
     """Names the user chose survive while stamped names still migrate."""
     tristan = data.iphone_session()  # the player was renamed through the UI
@@ -236,15 +339,14 @@ async def test_migration_preserves_user_renames(hass, silo, mock_config_entry):
     assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
     await hass.async_block_till_done()
 
-    # The user names win over the migration.
+    # The user names win over the migration; the device name itself is
+    # refreshed from the session on every update, so its version suffix
+    # disappears even though nobody renamed that device.
     assert (
         entities.async_get_entity_id("media_player", DOMAIN, tristan_id)
         == "media_player.tristan_silo_iphone_1_1_0_build_68_ios"
     )
-    assert (
-        devices.async_get(tristan_device).name
-        == "Tristan · Silo iPhone 1.1.0 (build 68) (iOS)"
-    )
+    assert devices.async_get(tristan_device).name == "Tristan · Silo iPhone (iOS)"
     assert (
         entities.async_get_entity_id("media_player", DOMAIN, pauline_id)
         == "media_player.pauline_silo_iphone_1_1_0_build_68_ios"

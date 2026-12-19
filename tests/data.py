@@ -23,7 +23,7 @@ def system_info_payload(api_major: int = 2) -> dict[str, Any]:
     return {
         "server_version": "8cbc8202",
         "api_major": api_major,
-        "contract_digest": "3b8f0c2d9e1a4f6b",
+        "contract_digest": "3b8f0c2d9e1a4f6b",  # pragma: allowlist secret
         "links": {"openapi": "/api/v2/openapi.json"},
     }
 
@@ -90,6 +90,237 @@ def command_capabilities_payload(
         "sequenced_commands": True,
         "terminate_revokes_authority": True,
         "revision": "1",
+    }
+
+
+def system_identity_payload(
+    server_id: str = INSTALLATION_ID,
+) -> dict[str, Any]:
+    """Return the persisted server identifier document."""
+    return {
+        "server_id": server_id,
+        "server_version": "8cbc8202",
+        "api_major": 2,
+        "revision": "1",
+    }
+
+
+def events_capabilities_payload(
+    *,
+    allowed: bool = False,
+    channels: list[str] | None = None,
+) -> dict[str, Any]:
+    """Return the realtime event websocket capability document.
+
+    ``allowed`` defaults to False so polling fixtures never spawn a live
+    websocket loop unless a test opts in.
+    """
+    payload: dict[str, Any] = {
+        "available": allowed,
+        "state": "available" if allowed else "not_configured",
+        "allowed": allowed,
+        "revision": "1",
+    }
+    if channels is not None:
+        payload["channels"] = channels
+    return payload
+
+
+def ws_ticket_payload(ticket: str = "silo-test-ticket") -> dict[str, Any]:
+    """Return a short-lived websocket authentication ticket."""
+    return {"ticket": ticket}
+
+
+def device_payload(
+    device_id: str = "front-room",
+    user_id: str = "7",
+    device_name: str = "Shield TV",
+    device_platform: str = "android-tv",
+) -> dict[str, Any]:
+    """Return one registered client device row."""
+    return {
+        "device_id": device_id,
+        "user_id": user_id,
+        "device_name": device_name,
+        "device_platform": device_platform,
+        "last_seen_at": "2026-10-26T19:00:00.000Z",
+    }
+
+
+def devices_payload(
+    items: list[dict[str, Any]],
+    *,
+    has_more: bool = False,
+    next_cursor: str | None = None,
+) -> dict[str, Any]:
+    """Wrap device rows in the bounded collection envelope."""
+    page: dict[str, Any] = {"has_more": has_more}
+    if next_cursor is not None:
+        page["next_cursor"] = next_cursor
+    return {"items": items, "page": page}
+
+
+def library_payload(
+    library_id: str | int = "3",
+    name: str = "Movies",
+    *,
+    type: str = "movie",
+    enabled: bool = True,
+    last_scanned_at: str = "2026-10-26T18:30:00.000Z",
+) -> dict[str, Any]:
+    """Return one configured library row."""
+    return {
+        "id": library_id,
+        "name": name,
+        "type": type,
+        "enabled": enabled,
+        "last_scanned_at": last_scanned_at,
+    }
+
+
+def libraries_payload(
+    items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Wrap library rows in the library collection envelope."""
+    return {"items": items}
+
+
+def request_counts_payload(
+    *,
+    requests_enabled: bool = True,
+    needs_approval: int = 2,
+    in_progress: int = 1,
+    failed: int = 0,
+) -> dict[str, Any]:
+    """Return the media request counter document."""
+    return {
+        "requests_enabled": requests_enabled,
+        "needs_approval": needs_approval,
+        "in_progress": in_progress,
+        "failed": failed,
+        "completed": 42,
+    }
+
+
+def server_status_payload(
+    *,
+    restart_required: bool = False,
+    errors_24h: int = 0,
+    warnings_24h: int = 0,
+    postgres_ok: bool = True,
+    redis_ok: bool = True,
+) -> dict[str, Any]:
+    """Return the administrator server status document."""
+    return {
+        "restart_required": restart_required,
+        "health": {
+            "errors_24h": errors_24h,
+            "warnings_24h": warnings_24h,
+            "postgres": {
+                "configured": True,
+                "ok": postgres_ok,
+                "latency_ms": 3,
+            },
+            "redis": {
+                "configured": True,
+                "ok": redis_ok,
+                "latency_ms": 1,
+            },
+        },
+    }
+
+
+def system_resources_payload(
+    gpu: list[dict[str, Any]] | None = None,
+    *,
+    scratch_used_gb: float = 2.0,
+    scratch_total_gb: float = 5.0,
+) -> dict[str, Any]:
+    """Return the host resource usage document."""
+    return {
+        "system": {
+            "cpu_percent": 3.2,
+            "memory": {"used_mb": 2048, "total_mb": 8192},
+            "disks": [
+                {"role": "media", "used_gb": 4.0, "total_gb": 10.0},
+                {
+                    "scratch": True,
+                    "used_gb": scratch_used_gb,
+                    "total_gb": scratch_total_gb,
+                },
+            ],
+        },
+        "gpu": (
+            [
+                {
+                    "name": "gpu-0",
+                    "sessions": 0,
+                    "video_busy_pct": 0.0,
+                    "vram_used_mb": 0,
+                }
+            ]
+            if gpu is None
+            else gpu
+        ),
+    }
+
+
+def autoscan_status_payload(
+    *,
+    active_scans: int = 0,
+    running_scans: int = 0,
+    accepted_scans: int = 12,
+) -> dict[str, Any]:
+    """Return the autoscan watcher status document."""
+    return {
+        "active_scans": active_scans,
+        "running_scans": running_scans,
+        "accepted_scans": accepted_scans,
+        "latest_event_at": "2026-10-26T19:00:00.000Z",
+    }
+
+
+def backups_payload(
+    *,
+    enabled: bool = True,
+    busy: bool = False,
+    destination_available: bool = True,
+    last_status: str = "complete",
+    last_success_at: str = "2026-10-26T18:00:00.000Z",
+    backup_count: int = 5,
+) -> dict[str, Any]:
+    """Return the backup history and schedule document."""
+    return {
+        "enabled": enabled,
+        "busy": busy,
+        "destination_available": destination_available,
+        "last_success_at": last_success_at,
+        "last_run": {
+            "status": last_status,
+            "finished_at": "2026-10-26T18:00:02.000Z",
+        },
+        "backup_count": backup_count,
+        "location": "/var/lib/silo/backups",
+    }
+
+
+def watch_provider_payload(
+    provider: str = "testmdb",
+    *,
+    registered: bool = True,
+    sync_errors_24h: int = 0,
+    failed_exports: int = 0,
+    scrobbles_24h: int = 0,
+) -> dict[str, Any]:
+    """Return one watch provider row of the dashboard statistics."""
+    return {
+        "provider": provider,
+        "display_name": provider.upper(),
+        "registered": registered,
+        "sync_errors_24h": sync_errors_24h,
+        "failed_exports": failed_exports,
+        "scrobbles_24h": scrobbles_24h,
+        "last_sync_completed_at": "2026-10-26T19:30:00.000Z",
     }
 
 
