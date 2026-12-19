@@ -9,9 +9,9 @@ from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_API_KEY, CONF_URL, CONF_VERIFY_SSL
+from .const import CONF_API_KEY, CONF_REALTIME_API_KEY, CONF_URL, CONF_VERIFY_SSL
 
-TO_REDACT = {CONF_API_KEY}
+TO_REDACT = {CONF_API_KEY, CONF_REALTIME_API_KEY}
 TO_REDACT_BACKUP = {"key_check", "location", "path", "secret", "password", "token"}
 TO_REDACT_SESSION = {
     "client_ip",

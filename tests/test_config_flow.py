@@ -10,6 +10,7 @@ from custom_components.silo.const import (
     CONF_ENABLE_SENSORS,
     CONF_EXCLUDE_USERS,
     CONF_INCLUDE_USERS,
+    CONF_REALTIME_API_KEY,
     CONF_UPDATE_INTERVAL,
     CONF_URL,
     CONF_VERIFY_SSL,
@@ -25,7 +26,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from . import data
-from .const import INSTALLATION_ID, MOCK_API_KEY, MOCK_URL
+from .const import INSTALLATION_ID, MOCK_API_KEY, MOCK_REALTIME_KEY, MOCK_URL
 
 BASE = f"{MOCK_URL}/api/v2"
 MOVED_URL = "http://moved.test"
@@ -40,6 +41,8 @@ def _register_server(
     base: str = BASE,
     identity_status: int = 200,
     installation_id: str = INSTALLATION_ID,
+    realtime_allowed: bool = False,
+    realtime_status: int = 200,
 ) -> None:
     """Register a full fake Silo server, at an arbitrary base URL."""
     aioclient_mock.get(
@@ -64,10 +67,17 @@ def _register_server(
     )
     aioclient_mock.get(f"{base}/admin/sessions", json=data.sessions_payload([]))
     aioclient_mock.get(f"{base}/admin/stats", json=data.stats_payload())
-    aioclient_mock.get(
-        f"{base}/events/capabilities",
-        json=data.events_capabilities_payload(),
-    )
+    if realtime_status != 200:
+        aioclient_mock.get(
+            f"{base}/events/capabilities",
+            status=realtime_status,
+            json={"type": "authentication_required", "detail": "no key"},
+        )
+    else:
+        aioclient_mock.get(
+            f"{base}/events/capabilities",
+            json=data.events_capabilities_payload(allowed=realtime_allowed),
+        )
     aioclient_mock.get(
         f"{base}/admin/requests/counts", json=data.request_counts_payload()
     )
@@ -483,6 +493,144 @@ async def test_reconfigure_upgrades_a_legacy_url_unique_id(hass, silo, entry_fac
 
 
 __all__ = ["MockConfigEntry"]
+
+
+async def test_user_flow_stores_the_realtime_key(hass, aioclient_mock):
+    """A realtime key with the WebSocket scope is stored on the entry."""
+    _register_server(aioclient_mock, realtime_allowed=True)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: MOCK_API_KEY,
+            CONF_REALTIME_API_KEY: MOCK_REALTIME_KEY,
+            CONF_VERIFY_SSL: False,
+        },
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_REALTIME_API_KEY] == MOCK_REALTIME_KEY
+    assert result["data"][CONF_API_KEY] == MOCK_API_KEY
+
+
+async def test_user_flow_omits_an_empty_realtime_key(hass, aioclient_mock):
+    """An empty realtime field leaves the key out of the stored data."""
+    _register_server(aioclient_mock)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: MOCK_API_KEY,
+            CONF_REALTIME_API_KEY: "",
+            CONF_VERIFY_SSL: False,
+        },
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert CONF_REALTIME_API_KEY not in result["data"]
+
+
+async def test_user_flow_rejects_a_realtime_key_without_scope(hass, aioclient_mock):
+    """A realtime key refused the WebSocket scope is a field error."""
+    _register_server(aioclient_mock)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: MOCK_API_KEY,
+            CONF_REALTIME_API_KEY: MOCK_REALTIME_KEY,
+            CONF_VERIFY_SSL: False,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {
+        CONF_REALTIME_API_KEY: "invalid_realtime_scope"  # pragma: allowlist secret
+    }
+
+
+async def test_user_flow_reports_an_invalid_realtime_key(hass, aioclient_mock):
+    """A realtime key the server refuses with 401 is an auth failure."""
+    _register_server(aioclient_mock, realtime_status=401)
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: MOCK_API_KEY,
+            CONF_REALTIME_API_KEY: MOCK_REALTIME_KEY,
+            CONF_VERIFY_SSL: False,
+        },
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {
+        CONF_REALTIME_API_KEY: "invalid_auth"  # pragma: allowlist secret
+    }
+
+
+async def test_reconfigure_adds_a_realtime_key(hass, silo, mock_config_entry):
+    """Reconfigure stores a realtime key that has the WebSocket scope."""
+    silo.events_capabilities = data.events_capabilities_payload(allowed=True)
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _reconfigure(
+        hass,
+        mock_config_entry,
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: "",
+            CONF_REALTIME_API_KEY: MOCK_REALTIME_KEY,
+            CONF_VERIFY_SSL: False,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert mock_config_entry.data[CONF_REALTIME_API_KEY] == MOCK_REALTIME_KEY
+
+
+async def test_reconfigure_keeps_the_realtime_key_when_blank(hass, silo, entry_factory):
+    """Leaving the realtime field blank preserves the stored key."""
+    silo.events_capabilities = data.events_capabilities_payload(allowed=True)
+    entry = entry_factory(realtime_key=MOCK_REALTIME_KEY)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    result = await _reconfigure(
+        hass,
+        entry,
+        {
+            CONF_URL: MOCK_URL,
+            CONF_API_KEY: "",
+            CONF_REALTIME_API_KEY: "",
+            CONF_VERIFY_SSL: False,
+        },
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_REALTIME_API_KEY] == MOCK_REALTIME_KEY
 
 
 async def test_options_accept_a_two_second_interval(hass, silo, mock_config_entry):

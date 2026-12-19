@@ -6,7 +6,13 @@ import re
 from typing import Any
 
 import pytest
-from custom_components.silo.const import CONF_API_KEY, CONF_URL, CONF_VERIFY_SSL, DOMAIN
+from custom_components.silo.const import (
+    CONF_API_KEY,
+    CONF_REALTIME_API_KEY,
+    CONF_URL,
+    CONF_VERIFY_SSL,
+    DOMAIN,
+)
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 from pytest_homeassistant_custom_component.test_util.aiohttp import (
     AiohttpClientMockResponse,
@@ -318,17 +324,20 @@ def silo(aioclient_mock) -> SiloMock:
     return SiloMock(aioclient_mock)
 
 
-def _make_entry(**kwargs) -> MockConfigEntry:
+def _make_entry(realtime_key: str | None = None, **kwargs) -> MockConfigEntry:
     """Build a config entry pointing at the fake server."""
     kwargs.setdefault("unique_id", INSTALLATION_ID)
+    entry_data = {
+        CONF_URL: MOCK_URL,
+        CONF_API_KEY: MOCK_API_KEY,
+        CONF_VERIFY_SSL: False,
+    }
+    if realtime_key:
+        entry_data[CONF_REALTIME_API_KEY] = realtime_key
     return MockConfigEntry(
         domain=DOMAIN,
         title="Silo (silo.test)",
-        data={
-            CONF_URL: MOCK_URL,
-            CONF_API_KEY: MOCK_API_KEY,
-            CONF_VERIFY_SSL: False,
-        },
+        data=entry_data,
         **kwargs,
     )
 

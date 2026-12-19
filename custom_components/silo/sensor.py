@@ -541,6 +541,13 @@ class SiloStorageSensor(SiloServerEntity, SensorEntity):
         return unit
 
     @property
+    def suggested_unit_of_measurement(self) -> UnitOfInformation | None:
+        """Keep the display unit aligned with the current scaled unit."""
+        if self._raw_bytes() is None:
+            return None
+        return self.native_unit_of_measurement
+
+    @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         """Expose exact raw byte count alongside the scaled state."""
         raw_bytes = self._raw_bytes()

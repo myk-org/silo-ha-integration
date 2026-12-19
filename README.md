@@ -3,7 +3,7 @@
 [![Tests](https://github.com/myk-org/silo-ha-integration/actions/workflows/tests.yml/badge.svg)](https://github.com/myk-org/silo-ha-integration/actions/workflows/tests.yml)
 [![hassfest](https://github.com/myk-org/silo-ha-integration/actions/workflows/validate.yml/badge.svg)](https://github.com/myk-org/silo-ha-integration/actions/workflows/validate.yml)
 
-Home Assistant custom integration for [Silo](https://siloserver.org/) media server. Exposes live playback clients as `media_player` entities with rich transcode telemetry, stream and library `sensor`s, operational `binary_sensor`s, per-library scan `button`s, administrator services, and Home Assistant events for playback session transitions — updated in real time over a WebSocket when the API key allows it, with automatic polling fallback.
+Home Assistant custom integration for [Silo](https://siloserver.org/) media server. Exposes live playback clients as `media_player` entities with rich transcode telemetry, stream and library `sensor`s, operational `binary_sensor`s, per-library scan `button`s, administrator services, and Home Assistant events for playback session transitions — updated in real time over a WebSocket when a realtime key is configured, with automatic polling fallback.
 
 Forked from [`TheBarnHome/silo-ha-integration`](https://github.com/TheBarnHome/silo-ha-integration) with fixes for `series_title`/`media_item_id` payloads, per-`device_id` client separation, URL-decoded client names, preserved user renames across restarts, redacted session diagnostics, URL-encoded command paths, realtime event push, scoped API keys, and a reconfigure flow.
 
@@ -56,12 +56,19 @@ Each payload carries `session_id`, `device_id`, `username`, `profile_name`, `cli
 
 ## Real-Time Push & Scoped API Keys
 
-When the API key's scopes allow it, the integration maintains a realtime event stream instead of relying on polling alone:
+Real-time updates and full admin coverage pull in opposite directions on Silo's API:
 
-- It obtains a short-lived ticket via `POST /api/v2/events/ws-ticket`, then subscribes to `GET /api/v2/events/ws` on the `sessions`, `scans`, and `tasks` channels.
-- This requires a scoped key with `admin:monitor:read`. The recommended scopes are **`admin:monitor:read` + `admin:sessions:control`** — read-only monitoring plus playback control.
-- With an unscoped key, or whenever the WebSocket is unavailable, the integration **automatically falls back to polling**; nothing breaks, updates are just less instant.
-- Actions such as library scans, task runs, request approvals, and backups may require an unscoped administrator key, depending on Silo's scope rules.
+- The realtime ticket endpoint (`POST /api/v2/events/ws-ticket`) only accepts a **scoped key with `admin:monitor:read`**.
+- Several admin endpoints (`/admin/stats`, `/admin/backups`, `/admin/autoscan/status`, `/libraries`, `/scan`, request approvals, tasks) only accept an **unscoped administrator key**.
+
+A single key therefore can't do both. For the **full feature set — real-time WebSocket push (`local_push`) plus every sensor, binary sensor, button, and action** — enter an **unscoped administrator key** as **API Key** and an optional **scoped `admin:monitor:read` key** as **Realtime API Key** (at setup or via **Reconfigure**). The integration uses each key for the endpoints that accept it.
+
+Single-key setups still work:
+
+- **Unscoped key only** — every sensor and action, updated via polling (no realtime push, since the ticket endpoint rejects unscoped keys).
+- **Scoped key only** (`admin:monitor:read` + `admin:sessions:control`) — realtime push plus monitoring and playback controls; admin endpoints that need an unscoped key won't work.
+
+Whenever the WebSocket is unavailable, the integration **automatically falls back to polling**; nothing breaks, updates are just less instant.
 
 Bursts of incoming events are debounced into a single refresh.
 
@@ -82,7 +89,7 @@ Silo's admin playback API exposes live session state and five sequenced commands
 
 - **Silo** serving native `/api/v2`
 - **Home Assistant 2026.10+** (Python 3.14)
-- A Silo administrator API key — scoped (`admin:monitor:read` + `admin:sessions:control`) for realtime push and playback control, or unscoped for every action
+- A Silo API key — unscoped administrator for every sensor and action, and/or scoped (`admin:monitor:read` + `admin:sessions:control`) for realtime push and playback control (see [Real-Time Push](#real-time-push--scoped-api-keys))
 
 ## Installation (HACS)
 
@@ -95,10 +102,11 @@ Silo's admin playback API exposes live session state and five sequenced commands
 | Field | Value |
 | --- | --- |
 | Server URL | Internal URL (e.g. `http://silo.local:8090` or `http://silo:8080`) or HTTPS URL |
-| API Key | Silo → Admin → API Keys → administrator key (scoped or unscoped, see [Real-Time Push](#real-time-push--scoped-api-keys)) |
+| API Key | Silo → Admin → API Keys → unscoped administrator key (see [Real-Time Push](#real-time-push--scoped-api-keys)) |
+| Realtime API Key | Optional scoped key with `admin:monitor:read` for real-time WebSocket push alongside the unscoped key — leave empty to poll only |
 | Verify SSL certificate | Disable only for HTTP or self-signed certificates |
 
-- **Reconfigure:** change the server URL, API key, or TLS verification from the integration's **Reconfigure** menu without losing entities, automations, or history.
+- **Reconfigure:** change the server URL, API keys, or TLS verification from the integration's **Reconfigure** menu without losing entities, automations, or history.
 - **Stable server identity:** the config entry is keyed by the installation ID from `GET /api/v2/system/identity`, not the URL — point the entry at a new host and the device and entity registries migrate automatically.
 
 Options (reload without restart):

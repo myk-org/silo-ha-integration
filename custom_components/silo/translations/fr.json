@@ -7,10 +7,12 @@
         "data": {
           "url": "URL du serveur",
           "api_key": "Clé API",
+          "realtime_api_key": "Clé API temps réel (facultatif)",
           "verify_ssl": "Vérifier le certificat TLS"
         },
         "data_description": {
-          "api_key": "Créée dans Silo sous Administration → Clés API. Accordez `admin:monitor:read` (et `admin:sessions:control` pour le contrôle de lecture), ou utilisez une clé administrateur non scopée."
+          "api_key": "Créée dans Silo sous Administration → Clés API. Accordez `admin:monitor:read` (et `admin:sessions:control` pour le contrôle de lecture), ou utilisez une clé administrateur non scopée.",
+          "realtime_api_key": "Clé facultative en lecture seule avec la portée `admin:monitor:read` pour activer les événements temps réel WebSocket avec une clé administrateur non scopée. Laissez vide pour ignorer."
         }
       },
       "reauth_confirm": {
@@ -26,16 +28,19 @@
         "data": {
           "url": "URL du serveur",
           "api_key": "Clé API",
+          "realtime_api_key": "Clé API temps réel (facultatif)",
           "verify_ssl": "Vérifier le certificat TLS"
         },
         "data_description": {
-          "api_key": "Facultatif. Laissez vide pour conserver la clé API existante."
+          "api_key": "Facultatif. Laissez vide pour conserver la clé API existante.",
+          "realtime_api_key": "Clé facultative en lecture seule avec la portée `admin:monitor:read` pour les événements temps réel WebSocket. Laissez vide pour conserver la clé existante."
         }
       }
     },
     "error": {
       "invalid_url": "Ce n'est pas une URL HTTP ou HTTPS valide.",
       "invalid_auth": "Silo a refusé cette clé API.",
+      "invalid_realtime_scope": "Cette clé n'autorise pas la connexion WebSocket temps réel de Silo ; créez une clé scopée avec admin:monitor:read.",
       "not_admin": "Cette clé API n'appartient pas à un compte administrateur ; Silo n'expose les sessions en cours qu'aux administrateurs.",
       "unsupported_api": "Ce serveur ne sert pas l'API native v2 de Silo.",
       "cannot_connect": "Impossible de joindre ce serveur Silo.",

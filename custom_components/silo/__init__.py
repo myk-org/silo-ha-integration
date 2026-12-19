@@ -22,7 +22,13 @@ from .api import (
     SiloUnsupportedApiError,
     async_resolve_server_id,
 )
-from .const import CONF_API_KEY, CONF_URL, CONF_VERIFY_SSL, DOMAIN
+from .const import (
+    CONF_API_KEY,
+    CONF_REALTIME_API_KEY,
+    CONF_URL,
+    CONF_VERIFY_SSL,
+    DOMAIN,
+)
 from .coordinator import SiloCoordinator, SiloRuntimeData
 from .models import SiloServerInfo
 from .services import async_setup_services
@@ -112,9 +118,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: SiloConfigEntry) -> bool
     await coordinator.async_load_capabilities()
     await coordinator.async_config_entry_first_refresh()
 
+    realtime_key = entry.data.get(CONF_REALTIME_API_KEY)
+    ws_client = (
+        SiloClient(session, entry.data[CONF_URL], realtime_key)
+        if isinstance(realtime_key, str) and realtime_key
+        else client
+    )
     ws = SiloWebSocketClient(
         hass,
-        client,
+        ws_client,
         on_event=coordinator.invalidate_channel,
         on_state_change=coordinator.set_ws_connected,
     )

@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import json
 
-from custom_components.silo.const import CONF_API_KEY
+from custom_components.silo.const import CONF_API_KEY, CONF_REALTIME_API_KEY
 from custom_components.silo.diagnostics import async_get_config_entry_diagnostics
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
 from . import data
-from .const import INSTALLATION_ID, MOCK_API_KEY
+from .const import INSTALLATION_ID, MOCK_API_KEY, MOCK_REALTIME_KEY
 
 
 def _json(diagnostics: dict) -> str:
@@ -72,6 +72,20 @@ async def test_diagnostics_redacts_the_key(
     assert backups["backup_count"] == 5
 
     # No credential leaks anywhere in the export.
+    assert MOCK_API_KEY not in _json(diagnostics)
+
+
+async def test_diagnostics_redacts_the_realtime_key(hass, silo, entry_factory):
+    """The optional realtime key is redacted like the primary key."""
+    entry = entry_factory(realtime_key=MOCK_REALTIME_KEY)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+
+    assert diagnostics["entry"]["data"][CONF_REALTIME_API_KEY] == "**REDACTED**"
+    assert MOCK_REALTIME_KEY not in _json(diagnostics)
     assert MOCK_API_KEY not in _json(diagnostics)
 
 

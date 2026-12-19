@@ -41,6 +41,7 @@ LATEST_SEQUENCE_HEADER: Final = "X-Silo-Latest-Sequence"
 
 CONF_URL: Final = "url"
 CONF_API_KEY: Final = "api_key"
+CONF_REALTIME_API_KEY: Final = "realtime_api_key"
 CONF_VERIFY_SSL: Final = "verify_ssl"
 CONF_UPDATE_INTERVAL: Final = "update_interval"
 CONF_INCLUDE_USERS: Final = "include_users"

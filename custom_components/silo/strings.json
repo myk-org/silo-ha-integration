@@ -7,10 +7,12 @@
         "data": {
           "url": "Server URL",
           "api_key": "API key",
+          "realtime_api_key": "Realtime API key (optional)",
           "verify_ssl": "Verify the TLS certificate"
         },
         "data_description": {
-          "api_key": "Created in Silo under Administration → API keys. Grant `admin:monitor:read` (and `admin:sessions:control` for playback controls), or use an unscoped administrator key."
+          "api_key": "Created in Silo under Administration → API keys. Grant `admin:monitor:read` (and `admin:sessions:control` for playback controls), or use an unscoped administrator key.",
+          "realtime_api_key": "Optional read-only key scoped with `admin:monitor:read` to enable real-time WebSocket push alongside an unscoped administrator key. Leave empty to skip."
         }
       },
       "reauth_confirm": {
@@ -26,16 +28,19 @@
         "data": {
           "url": "Server URL",
           "api_key": "API key",
+          "realtime_api_key": "Realtime API key (optional)",
           "verify_ssl": "Verify the TLS certificate"
         },
         "data_description": {
-          "api_key": "Optional. Leave empty to keep the existing API key."
+          "api_key": "Optional. Leave empty to keep the existing API key.",
+          "realtime_api_key": "Optional read-only key scoped with `admin:monitor:read` for real-time WebSocket push. Leave empty to keep the existing key."
         }
       }
     },
     "error": {
       "invalid_url": "This is not a valid HTTP or HTTPS URL.",
       "invalid_auth": "Silo refused this API key.",
+      "invalid_realtime_scope": "This key does not allow Silo's realtime socket; create a scoped key with admin:monitor:read.",
       "not_admin": "This API key does not belong to an administrator account; Silo only exposes live sessions to administrators.",
       "unsupported_api": "This server does not serve Silo's native API v2.",
       "cannot_connect": "Cannot reach this Silo server.",

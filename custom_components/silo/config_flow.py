@@ -37,6 +37,7 @@ from .const import (
     CONF_ENABLE_SENSORS,
     CONF_EXCLUDE_USERS,
     CONF_INCLUDE_USERS,
+    CONF_REALTIME_API_KEY,
     CONF_UPDATE_INTERVAL,
     CONF_URL,
     CONF_VERIFY_SSL,
@@ -97,16 +98,27 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
                     _LOGGER.debug("Unexpected Silo error during setup: %s", err)
                     errors["base"] = "unknown"
                 else:
-                    await self.async_set_unique_id(installation_id or url)
-                    self._abort_if_unique_id_configured()
-                    return self.async_create_entry(
-                        title=_entry_title(url),
-                        data={
+                    realtime_key = str(
+                        user_input.get(CONF_REALTIME_API_KEY) or ""
+                    ).strip()
+                    if realtime_key:
+                        await self._async_check_realtime_key(
+                            url, realtime_key, verify_ssl, errors
+                        )
+                    if not errors:
+                        await self.async_set_unique_id(installation_id or url)
+                        self._abort_if_unique_id_configured()
+                        data: dict[str, Any] = {
                             CONF_URL: url,
                             CONF_API_KEY: api_key,
                             CONF_VERIFY_SSL: verify_ssl,
-                        },
-                    )
+                        }
+                        if realtime_key:
+                            data[CONF_REALTIME_API_KEY] = realtime_key
+                        return self.async_create_entry(
+                            title=_entry_title(url),
+                            data=data,
+                        )
 
         return self.async_show_form(
             step_id="user",
@@ -114,6 +126,9 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
                 {
                     vol.Required(CONF_URL): cv.string,
                     vol.Required(CONF_API_KEY): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    ),
+                    vol.Optional(CONF_REALTIME_API_KEY, default=""): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     ),
                     vol.Optional(CONF_VERIFY_SSL, default=True): cv.boolean,
@@ -204,23 +219,38 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
                     _LOGGER.debug("Unexpected Silo error during reconfigure: %s", err)
                     errors["base"] = "unknown"
                 else:
-                    if (
-                        server_id
-                        and entry.unique_id
-                        and not entry.unique_id.startswith(("http://", "https://"))
-                        and entry.unique_id != server_id
-                    ):
-                        return self.async_abort(reason="wrong_server")
-                    return self.async_update_reload_and_abort(
-                        entry,
-                        title=_entry_title(url),
-                        data={
+                    raw_realtime_key = str(
+                        user_input.get(CONF_REALTIME_API_KEY) or ""
+                    ).strip()
+                    existing_realtime = entry.data.get(CONF_REALTIME_API_KEY)
+                    realtime_key = raw_realtime_key or (
+                        existing_realtime if isinstance(existing_realtime, str) else ""
+                    )
+                    if realtime_key:
+                        await self._async_check_realtime_key(
+                            url, realtime_key, current_verify_ssl, errors
+                        )
+                    if not errors:
+                        if (
+                            server_id
+                            and entry.unique_id
+                            and not entry.unique_id.startswith(("http://", "https://"))
+                            and entry.unique_id != server_id
+                        ):
+                            return self.async_abort(reason="wrong_server")
+                        new_data: dict[str, Any] = {
                             CONF_URL: url,
                             CONF_API_KEY: api_key,
                             CONF_VERIFY_SSL: current_verify_ssl,
-                        },
-                        reason="reconfigure_successful",
-                    )
+                        }
+                        if realtime_key:
+                            new_data[CONF_REALTIME_API_KEY] = realtime_key
+                        return self.async_update_reload_and_abort(
+                            entry,
+                            title=_entry_title(url),
+                            data=new_data,
+                            reason="reconfigure_successful",
+                        )
 
         return self.async_show_form(
             step_id="reconfigure",
@@ -228,6 +258,9 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
                 {
                     vol.Required(CONF_URL, default=current_url): cv.string,
                     vol.Optional(CONF_API_KEY): TextSelector(
+                        TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                    ),
+                    vol.Optional(CONF_REALTIME_API_KEY, default=""): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     ),
                     vol.Optional(
@@ -255,6 +288,37 @@ class SiloConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
         # cannot work without; a non-admin key is refused here.
         await client.async_session_capabilities()
         return await async_resolve_server_id(client)
+
+    async def _async_validate_realtime_key(
+        self, url: str, realtime_key: str, verify_ssl: bool
+    ) -> None:
+        """Check that the optional realtime API key can access Silo's WebSocket."""
+        session = async_get_clientsession(self.hass, verify_ssl=verify_ssl)
+        client = SiloClient(session, url, realtime_key)
+        caps = await client.async_events_capabilities()
+        if caps.get("allowed") is not True:
+            raise SiloPermissionError("Realtime API key lacks WebSocket scope")
+
+    async def _async_check_realtime_key(
+        self,
+        url: str,
+        realtime_key: str,
+        verify_ssl: bool,
+        errors: dict[str, str],
+    ) -> None:
+        """Validate the optional realtime key and populate form errors on failure."""
+        field = CONF_REALTIME_API_KEY
+        try:
+            await self._async_validate_realtime_key(url, realtime_key, verify_ssl)
+        except SiloAuthError:
+            errors[field] = "invalid_auth"
+        except SiloPermissionError:
+            errors[field] = "invalid_realtime_scope"
+        except SiloConnectionError:
+            errors["base"] = "cannot_connect"
+        except SiloError as err:
+            _LOGGER.debug("Unexpected Silo error validating realtime key: %s", err)
+            errors["base"] = "unknown"
 
 
 class SiloOptionsFlow(OptionsFlow):

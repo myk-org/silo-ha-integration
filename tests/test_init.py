@@ -24,7 +24,7 @@ from pytest_homeassistant_custom_component.common import (
 )
 
 from . import data
-from .const import INSTALLATION_ID, MOCK_URL
+from .const import INSTALLATION_ID, MOCK_API_KEY, MOCK_REALTIME_KEY, MOCK_URL
 
 LEGACY_KEY = "v1:7:silo_web:macos"
 
@@ -317,6 +317,27 @@ async def test_migration_is_skipped_when_another_entry_owns_the_id(
 
     assert legacy.unique_id == MOCK_URL
     assert current.unique_id == INSTALLATION_ID
+
+
+async def test_realtime_key_gets_its_own_ws_client(hass, silo, entry_factory):
+    """A stored realtime key drives a dedicated websocket client."""
+    entry = entry_factory(realtime_key=MOCK_REALTIME_KEY)
+    await _setup(hass, entry)
+
+    runtime = entry.runtime_data
+    assert runtime.ws._client is not runtime.client
+    assert runtime.ws._client._api_key == MOCK_REALTIME_KEY
+    assert runtime.client._api_key == MOCK_API_KEY
+
+
+async def test_without_a_realtime_key_the_ws_shares_the_client(
+    hass, silo, mock_config_entry
+):
+    """Without a realtime key the websocket reuses the primary client."""
+    await _setup(hass, mock_config_entry)
+
+    runtime = mock_config_entry.runtime_data
+    assert runtime.ws._client is runtime.client
 
 
 async def test_session_lifecycle_bus_events(hass, silo, mock_config_entry):

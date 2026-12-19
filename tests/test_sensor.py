@@ -6,9 +6,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from custom_components.silo.sensor import SiloStorageSensor
 from homeassistant.const import UnitOfInformation
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_platform import async_get_platforms
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from . import data
@@ -98,6 +100,50 @@ async def test_storage_auto_scales_human_friendly_units(
     assert float(state.state) == expected_value
     assert state.attributes["unit_of_measurement"] == expected_unit
     assert state.attributes["bytes"] == raw_bytes
+
+
+def _storage_sensor(hass: HomeAssistant) -> SiloStorageSensor:
+    """Return the live storage sensor entity created by the platform."""
+    for platform in async_get_platforms(hass, "silo"):
+        for entity in platform.entities.values():
+            if isinstance(entity, SiloStorageSensor):
+                return entity
+    raise AssertionError("storage sensor was not created")
+
+
+@pytest.mark.parametrize(
+    ("raw_bytes", "expected_unit"),
+    [
+        (24_000_000_000_000, UnitOfInformation.TERABYTES),
+        (512_500_000_000, UnitOfInformation.GIGABYTES),
+    ],
+)
+async def test_storage_suggested_unit_follows_the_scaled_unit(
+    hass: HomeAssistant,
+    silo,
+    mock_config_entry,
+    raw_bytes: int,
+    expected_unit: UnitOfInformation,
+):
+    """The suggested display unit stays aligned with the scaled unit."""
+    silo.stats["total_storage_bytes"] = raw_bytes
+    await _setup(hass, mock_config_entry)
+
+    sensor = _storage_sensor(hass)
+    assert sensor.suggested_unit_of_measurement is expected_unit
+    assert sensor.suggested_unit_of_measurement == sensor.native_unit_of_measurement
+
+
+async def test_storage_suggested_unit_is_none_without_stats(
+    hass: HomeAssistant, silo, mock_config_entry
+):
+    """Without storage bytes there is no suggested unit to pin."""
+    del silo.stats["total_storage_bytes"]
+    await _setup(hass, mock_config_entry)
+
+    sensor = _storage_sensor(hass)
+    assert sensor.suggested_unit_of_measurement is None
+    assert sensor.native_unit_of_measurement is UnitOfInformation.BYTES
 
 
 @pytest.mark.parametrize(
