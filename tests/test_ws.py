@@ -183,13 +183,21 @@ def _patch_ws_connect(
     return calls
 
 
+@pytest.mark.parametrize(
+    ("hello_payload", "expected_channels"),
+    [
+        ({"type": "hello"}, ["sessions", "scans"]),
+        # Channels the server rejected in hello are not subscribed.
+        ({"type": "hello", "available_channels": ["sessions"]}, ["sessions"]),
+    ],
+)
 async def test_hello_subscribes_to_the_filtered_channels(
-    hass, aioclient_mock, monkeypatch
+    hass, aioclient_mock, monkeypatch, hello_payload, expected_channels
 ):
-    """The hello handshake subscribes to the channels the server offers."""
+    """The hello handshake subscribes to the wanted channels on offer."""
     _register_live_server(aioclient_mock, channels=["sessions", "scans", "maintenance"])
     client = _make_silo_client(hass)
-    fake = FakeWebSocket([_text({"type": "hello"})])
+    fake = FakeWebSocket([_text(hello_payload)])
     calls = _patch_ws_connect(monkeypatch, client, [fake])
 
     ws = SiloWebSocketClient(hass, client, lambda channel: None)
@@ -203,7 +211,7 @@ async def test_hello_subscribes_to_the_filtered_channels(
         {
             "type": "subscribe",
             "request_id": "req-1",
-            "channels": ["sessions", "scans"],
+            "channels": expected_channels,
         }
     ]
 
@@ -288,3 +296,22 @@ async def test_async_stop_cancels_cleanly(hass, aioclient_mock, monkeypatch):
     assert ws.connected is False
     assert states[-1] is False
     assert fake.closed is True
+
+
+async def test_ws_events_refresh_the_coordinator_instantly(
+    hass, silo, mock_config_entry
+):
+    """Realtime events refresh on the leading edge, not HA's 10 s cooldown."""
+    mock_config_entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = mock_config_entry.runtime_data.coordinator
+    debouncer = coordinator._debounced_refresh
+    assert debouncer.cooldown == 0.2
+    assert debouncer.immediate is True
+
+    # A requested refresh runs immediately, without waiting for a cooldown.
+    calls_before = silo.sessions_calls
+    await coordinator.async_request_refresh()
+    assert silo.sessions_calls == calls_before + 1

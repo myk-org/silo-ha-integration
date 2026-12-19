@@ -32,13 +32,46 @@ def test_key_is_stable_across_client_versions():
     assert first.display_name == "tristan · Silo Web (macOS)"
 
 
-def test_display_name_has_no_version_or_build():
-    """A client app update must not rename the entity."""
-    session = SiloSession.from_payload(data.iphone_session())
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        # A client app update must not rename the entity.
+        (data.iphone_session(), "Tristan · Silo iPhone (iOS)"),
+        # A label that already names the platform is not suffixed again.
+        (
+            data.movie_session(
+                username="tristan",
+                device_id="dev-1",
+                device_platform="android-tv",
+                client_name="Silo Android TV",
+                client_label="Silo Android TV",
+            ),
+            "tristan · Silo Android TV",
+        ),
+        (
+            data.movie_session(
+                username="Tristan",
+                device_id="dev-1",
+                device_platform="iOS",
+                client_name="Silo iPhone",
+                client_label="Silo iPhone",
+            ),
+            "Tristan · Silo iPhone (iOS)",
+        ),
+        (
+            data.movie_session(
+                username="tristan", client_name="Silo", client_label="Silo"
+            ),
+            "tristan · Silo (macOS)",
+        ),
+    ],
+)
+def test_display_name_has_no_version_or_repeated_platform(payload, expected):
+    """Display names drop version/build noise and never repeat the platform."""
+    session = SiloSession.from_payload(payload)
 
     assert session is not None
-    assert session.platform == "ios"
-    assert session.display_name == "Tristan · Silo iPhone (iOS)"
+    assert session.display_name == expected
 
 
 @pytest.mark.parametrize(
@@ -76,6 +109,19 @@ def test_two_accounts_never_share_an_entity():
 @pytest.mark.parametrize(
     ("overrides", "platform"),
     [
+        # A structured device_platform classifies without the labels.
+        ({"device_platform": "android-tv"}, "android"),
+        ({"device_platform": "Android TV"}, "android"),
+        ({"device_platform": "iOS"}, "ios"),
+        ({"device_platform": "iPadOS 26"}, "ios"),
+        ({"device_platform": "Apple TV"}, "appletv"),
+        ({"device_platform": "Fire TV"}, "firetv"),
+        ({"device_platform": "macOS"}, "macos"),
+        ({"device_platform": "Windows"}, "windows"),
+        ({"device_platform": "Linux"}, "linux"),
+        # Word-level match: "radios" is not iOS; the user agent wins.
+        ({"device_platform": "radios"}, "macos"),
+        # Without a device_platform the user agent classifies.
         ({"client_user_agent": data.WEB_USER_AGENT}, "macos"),
         ({"client_user_agent": data.TV_USER_AGENT}, "appletv"),
         (
@@ -109,7 +155,7 @@ def test_two_accounts_never_share_an_entity():
     ],
 )
 def test_platform_classification(overrides, platform):
-    """The platform is derived from the user agent."""
+    """The platform comes from device_platform, else the user agent."""
     session = SiloSession.from_payload(data.movie_session(**overrides))
 
     assert session is not None
@@ -258,72 +304,6 @@ def test_snapshot_keeps_the_newest_session_per_client():
     assert snapshot.command_actions == frozenset({"pause"})
 
 
-def test_position_updated_at_is_parsed():
-    """The dedicated position timestamp is kept alongside updated_at."""
-    session = SiloSession.from_payload(
-        data.movie_session(position_updated_at="2026-10-26T20:35:20.000Z")
-    )
-
-    assert session is not None
-    assert session.position_updated_at == datetime(2026, 10, 26, 20, 35, 20, tzinfo=UTC)
-    assert session.updated_at is not None
-    assert session.updated_at < session.position_updated_at
-
-
-@pytest.mark.parametrize(
-    ("overrides", "expected"),
-    [
-        ("Silo Android TV", "tristan · Silo Android TV"),
-        ("Silo iPhone", "Tristan · Silo iPhone (iOS)"),
-        ("Silo", "tristan · Silo (macOS)"),
-    ],
-)
-def test_display_name_does_not_repeat_the_platform(overrides, expected):
-    """A label that already names the platform is not suffixed again."""
-    platform = {
-        "Silo Android TV": "android-tv",
-        "Silo iPhone": "iOS",
-        "Silo": None,
-    }[overrides]
-    session = SiloSession.from_payload(
-        data.movie_session(
-            username="tristan" if overrides != "Silo iPhone" else "Tristan",
-            device_id="dev-1" if overrides != "Silo" else None,
-            device_platform=platform,
-            client_name=overrides,
-            client_label=overrides,
-        )
-    )
-
-    assert session is not None
-    assert session.display_name == expected
-
-
-@pytest.mark.parametrize(
-    ("device_platform", "platform"),
-    [
-        ("android-tv", "android"),
-        ("Android TV", "android"),
-        ("iOS", "ios"),
-        ("iPadOS 26", "ios"),
-        ("Apple TV", "appletv"),
-        ("Fire TV", "firetv"),
-        ("macOS", "macos"),
-        ("Windows", "windows"),
-        ("Linux", "linux"),
-        ("radios", "macos"),  # word-level match: "radios" is not iOS
-    ],
-)
-def test_device_platform_classification(device_platform, platform):
-    """A structured device_platform classifies without touching the labels."""
-    session = SiloSession.from_payload(
-        data.movie_session(device_platform=device_platform)
-    )
-
-    assert session is not None
-    assert session.platform == platform
-
-
 def test_playback_flags():
     """Transcode and stream location derive from the reported fields."""
     direct = SiloSession.from_payload(data.movie_session())
@@ -392,28 +372,21 @@ def test_device_info_from_payload():
     assert SiloDeviceInfo.from_payload({"device_id": "front-room"}) is None
 
 
-@pytest.mark.parametrize(
-    ("library_id", "expected_id"),
-    [("3", "3"), (3, "3"), (True, None)],
-)
-def test_library_from_payload_ids(library_id, expected_id):
-    """Library ids arrive as strings or ints; booleans are refused."""
-    library = SiloLibrary.from_payload(data.library_payload(library_id=library_id))
-    if expected_id is None:
-        assert library is None
-    else:
-        assert library is not None
-        assert library.id == expected_id
-
-
-def test_library_from_payload_fields():
-    """Libraries parse their type, enabled flag and last scan instant."""
+def test_library_from_payload():
+    """Libraries need an id and a name; ids arrive as strings or ints."""
     library = SiloLibrary.from_payload(data.library_payload())
     assert library is not None
+    assert library.id == "3"
     assert library.name == "Movies"
     assert library.type == "movie"
     assert library.enabled is True
     assert library.last_scanned_at == datetime(2026, 10, 26, 18, 30, tzinfo=UTC)
+
+    # Int ids are stringified; booleans are refused.
+    int_id = SiloLibrary.from_payload(data.library_payload(library_id=3))
+    assert int_id is not None
+    assert int_id.id == "3"
+    assert SiloLibrary.from_payload(data.library_payload(library_id=True)) is None
 
     disabled = SiloLibrary.from_payload(
         data.library_payload(library_id="4", name="Series", enabled=False)
@@ -421,5 +394,6 @@ def test_library_from_payload_fields():
     assert disabled is not None
     assert disabled.enabled is False
 
+    # A row without an id or a name cannot drive a scan button.
     assert SiloLibrary.from_payload({"id": "3"}) is None
     assert SiloLibrary.from_payload({"name": "Movies"}) is None

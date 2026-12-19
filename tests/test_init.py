@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from datetime import timedelta
 
+import pytest
+from custom_components.silo.api import SiloRateLimitError
 from custom_components.silo.const import (
     CONF_UPDATE_INTERVAL,
     DOMAIN,
@@ -63,6 +66,8 @@ async def test_setup_creates_one_player_per_client(hass, silo, mock_config_entry
     await _setup(hass, mock_config_entry)
 
     assert len(_players(hass)) == 2
+    # Adding the text platform gave every player a message box.
+    assert len(hass.states.async_entity_ids("text")) == 2
 
     tristan = _player_for(hass, "tristan")
     assert tristan.state == "playing"
@@ -319,25 +324,22 @@ async def test_migration_is_skipped_when_another_entry_owns_the_id(
     assert current.unique_id == INSTALLATION_ID
 
 
-async def test_realtime_key_gets_its_own_ws_client(hass, silo, entry_factory):
+@pytest.mark.parametrize(
+    ("realtime_key", "shares_client"),
+    [(MOCK_REALTIME_KEY, False), (None, True)],
+)
+async def test_realtime_key_gets_its_own_ws_client(
+    hass, silo, entry_factory, realtime_key, shares_client
+):
     """A stored realtime key drives a dedicated websocket client."""
-    entry = entry_factory(realtime_key=MOCK_REALTIME_KEY)
+    entry = entry_factory(realtime_key=realtime_key)
     await _setup(hass, entry)
 
     runtime = entry.runtime_data
-    assert runtime.ws._client is not runtime.client
-    assert runtime.ws._client._api_key == MOCK_REALTIME_KEY
-    assert runtime.client._api_key == MOCK_API_KEY
-
-
-async def test_without_a_realtime_key_the_ws_shares_the_client(
-    hass, silo, mock_config_entry
-):
-    """Without a realtime key the websocket reuses the primary client."""
-    await _setup(hass, mock_config_entry)
-
-    runtime = mock_config_entry.runtime_data
-    assert runtime.ws._client is runtime.client
+    assert (runtime.ws._client is runtime.client) is shares_client
+    if realtime_key:
+        assert runtime.ws._client._api_key == MOCK_REALTIME_KEY
+        assert runtime.client._api_key == MOCK_API_KEY
 
 
 async def test_session_lifecycle_bus_events(hass, silo, mock_config_entry):
@@ -376,3 +378,38 @@ async def test_session_lifecycle_bus_events(hass, silo, mock_config_entry):
     assert len(stopped) == 1
     assert stopped[0].data["username"] == "tristan"
     assert len(started) == 1
+
+
+@pytest.mark.parametrize(
+    ("retry_after", "backoff"),
+    [(45.0, 45.0), (None, 30.0)],
+)
+async def test_rate_limited_first_fetch_retries_after_the_backoff(
+    hass, silo, mock_config_entry, retry_after, backoff
+):
+    """A 429 on a first fetch retries after the short delay, not the full TTL."""
+    await _setup(hass, mock_config_entry)
+    coordinator = mock_config_entry.runtime_data.coordinator
+
+    calls = 0
+
+    async def fetcher() -> None:
+        nonlocal calls
+        calls += 1
+        raise SiloRateLimitError("Rate limited by Silo", retry_after=retry_after)
+
+    assert await coordinator._async_cached("probe", 300.0, None, fetcher) is None
+    assert calls == 1
+
+    # The stamp places the next fetch `backoff` seconds out, not 300.
+    stored = coordinator._fetched_at["probe"]
+    assert time.monotonic() - stored == pytest.approx(300.0 - backoff, abs=1.0)
+
+    # Inside the backoff window the endpoint is not retried.
+    assert await coordinator._async_cached("probe", 300.0, None, fetcher) is None
+    assert calls == 1
+
+    # Once the backoff has elapsed the fetch runs again.
+    coordinator._fetched_at["probe"] = time.monotonic() - 301.0
+    assert await coordinator._async_cached("probe", 300.0, None, fetcher) is None
+    assert calls == 2

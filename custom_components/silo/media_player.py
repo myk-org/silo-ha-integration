@@ -59,9 +59,10 @@ _LOGGER = logging.getLogger(__name__)
 _VERSIONED_OBJECT_ID: Final = re.compile(r"(?:_v?\d+_\d+(?:_\d+)*|_build_\d+)(?:_|$)")
 
 # Silo media types mapped onto Home Assistant's media types.
+# HA's more-info card renders series/season/episode only for "tvshow".
 _CONTENT_TYPES: Final[dict[str, MediaType]] = {
     "movie": MediaType.MOVIE,
-    "episode": MediaType.EPISODE,
+    "episode": MediaType.TVSHOW,
     "series": MediaType.TVSHOW,
     "season": MediaType.SEASON,
     "track": MediaType.TRACK,
@@ -321,6 +322,14 @@ class SiloMediaPlayer(SiloEntity, MediaPlayerEntity):
         if ACTION_STOP in actions:
             features |= MediaPlayerEntityFeature.STOP
         return features
+
+    @property
+    def app_name(self) -> str | None:
+        """Return the clean playback client app name."""
+        session = self.session
+        if session is None:
+            return None
+        return strip_version(session.client_name or session.client_label or "Silo")
 
     @property
     def media_content_id(self) -> str | None:

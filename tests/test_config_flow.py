@@ -95,7 +95,7 @@ def _register_server(
 
 async def test_user_flow_creates_the_entry(hass, aioclient_mock):
     """A reachable server with an admin key creates the entry."""
-    _register_server(aioclient_mock)
+    _register_server(aioclient_mock, installation_id="server-1")
 
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
@@ -108,6 +108,7 @@ async def test_user_flow_creates_the_entry(hass, aioclient_mock):
         {
             CONF_URL: MOCK_URL,
             CONF_API_KEY: MOCK_API_KEY,
+            CONF_REALTIME_API_KEY: "",
             CONF_VERIFY_SSL: False,
         },
     )
@@ -117,7 +118,10 @@ async def test_user_flow_creates_the_entry(hass, aioclient_mock):
     assert result["title"] == "Silo (silo.test)"
     assert result["data"][CONF_URL] == MOCK_URL
     assert result["data"][CONF_API_KEY] == MOCK_API_KEY
-    assert result["result"].unique_id == INSTALLATION_ID
+    # An empty realtime field leaves the key out of the stored data.
+    assert CONF_REALTIME_API_KEY not in result["data"]
+    # The entry unique id is the persisted /system/identity server id.
+    assert result["result"].unique_id == "server-1"
 
 
 async def test_user_flow_normalizes_the_url(hass, aioclient_mock):
@@ -333,23 +337,6 @@ async def test_duplicate_server_is_aborted(hass, aioclient_mock, mock_config_ent
     assert result["reason"] == "already_configured"
 
 
-async def test_user_flow_uses_the_persisted_server_id(hass, aioclient_mock):
-    """The entry unique id is the /system/identity server id."""
-    _register_server(aioclient_mock, installation_id="server-1")
-
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"],
-        {CONF_URL: MOCK_URL, CONF_API_KEY: MOCK_API_KEY, CONF_VERIFY_SSL: False},
-    )
-    await hass.async_block_till_done()
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["result"].unique_id == "server-1"
-
-
 async def test_user_flow_falls_back_to_the_installation_id(hass, aioclient_mock):
     """Without /system/identity the playback capabilities carry the id."""
     _register_server(aioclient_mock, identity_status=404)
@@ -516,28 +503,6 @@ async def test_user_flow_stores_the_realtime_key(hass, aioclient_mock):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["data"][CONF_REALTIME_API_KEY] == MOCK_REALTIME_KEY
     assert result["data"][CONF_API_KEY] == MOCK_API_KEY
-
-
-async def test_user_flow_omits_an_empty_realtime_key(hass, aioclient_mock):
-    """An empty realtime field leaves the key out of the stored data."""
-    _register_server(aioclient_mock)
-
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN, context={"source": SOURCE_USER}
-    )
-    result = await hass.config_entries.flow.async_configure(
-        result["flow_id"],
-        {
-            CONF_URL: MOCK_URL,
-            CONF_API_KEY: MOCK_API_KEY,
-            CONF_REALTIME_API_KEY: "",
-            CONF_VERIFY_SSL: False,
-        },
-    )
-    await hass.async_block_till_done()
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert CONF_REALTIME_API_KEY not in result["data"]
 
 
 async def test_user_flow_rejects_a_realtime_key_without_scope(hass, aioclient_mock):

@@ -168,13 +168,20 @@ class SiloWebSocketClient:
                                     continue
                                 msg_type = payload.get("type")
                                 if msg_type == "hello":
-                                    await ws.send_json(
-                                        {
-                                            "type": "subscribe",
-                                            "request_id": "req-1",
-                                            "channels": wanted_channels,
-                                        }
+                                    avail = payload.get("available_channels")
+                                    channels = (
+                                        [ch for ch in wanted_channels if ch in avail]
+                                        if isinstance(avail, list)
+                                        else wanted_channels
                                     )
+                                    if channels:
+                                        await ws.send_json(
+                                            {
+                                                "type": "subscribe",
+                                                "request_id": "req-1",
+                                                "channels": channels,
+                                            }
+                                        )
                                 elif msg_type in ("snapshot", "event"):
                                     channel = payload.get("channel")
                                     if (

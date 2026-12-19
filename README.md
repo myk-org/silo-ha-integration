@@ -3,7 +3,7 @@
 [![Tests](https://github.com/myk-org/silo-ha-integration/actions/workflows/tests.yml/badge.svg)](https://github.com/myk-org/silo-ha-integration/actions/workflows/tests.yml)
 [![hassfest](https://github.com/myk-org/silo-ha-integration/actions/workflows/validate.yml/badge.svg)](https://github.com/myk-org/silo-ha-integration/actions/workflows/validate.yml)
 
-Home Assistant custom integration for [Silo](https://siloserver.org/) media server. Exposes live playback clients as `media_player` entities with rich transcode telemetry, stream and library `sensor`s, operational `binary_sensor`s, per-library scan `button`s, administrator services, and Home Assistant events for playback session transitions — updated in real time over a WebSocket when a realtime key is configured, with automatic polling fallback.
+Home Assistant custom integration for [Silo](https://siloserver.org/) media server. Exposes live playback clients as `media_player` entities with rich transcode telemetry, stream and library `sensor`s, operational `binary_sensor`s, per-library scan and backup `button`s, per-player `Send message` and `Terminate session` `button`s with a per-player `Message` draft `text` box, administrator services, and Home Assistant events for playback session transitions — updated in real time over a WebSocket when a realtime key is configured, with automatic polling fallback.
 
 Forked from [`TheBarnHome/silo-ha-integration`](https://github.com/TheBarnHome/silo-ha-integration) with fixes for `series_title`/`media_item_id` payloads, per-`device_id` client separation, URL-decoded client names, preserved user renames across restarts, redacted session diagnostics, URL-encoded command paths, realtime event push, scoped API keys, and a reconfigure flow.
 
@@ -16,15 +16,21 @@ One `media_player` per Silo client (`account` + `client` + `platform` + `device_
 - `playing` / `paused` / `idle`, title, series, season/episode, position, duration
 - Accurate `position_updated_at` straight from the server, so Home Assistant extrapolates progress without drift
 - Presigned poster artwork
+- Episodes report the `tvshow` media content type, so Home Assistant's media player UI shows `<Series> S<season>E<episode>` under the episode title; for movies, `app_name` shows the client name
 - Pause / resume / stop controls, enabled only for the commands the server advertises via `GET /api/v2/admin/sessions/command-capabilities`
 - Linked via `via_device` to the Silo server hub device; hardware `model` and `serial_number` come from `/api/v2/admin/devices`
 - Rich playback telemetry as attributes: `video_decision`, `audio_decision`, `transcode_audio`, `tone_map_mode`, `adaptation_reasons`, `subtitle`, `source_audio_language` / `source_audio_layout` / `source_audio_title`, `source_container`, source/target codecs and bitrates, `client_ip`, `stream_location`, `device_name`, `node_display_name`, `transcode_hw_accel`, and more
+
+### Text & per-player buttons
+
+One `Message` text box per player, attached to the same device as its `media_player` and available while that player is playing or paused (when the server accepts message commands). It holds the draft text for that player and does **not** auto-send on Enter or blur. Press the player's `Send message` button to send the draft to that playing user via Silo and clear it; `Terminate session` (when the server advertises `terminate`) revokes playback authority immediately.
 
 ### Sensors
 
 | Group | Entities |
 | --- | --- |
 | Streams | `Watching` (live session count, with stream breakdown and `realtime_connected` attributes), `Transcoding`, `Stream Bandwidth` (Mbps) |
+| Per-player | On each player device: `Play method`, `Resolution`, `Bitrate`, `Stream location`, `Video codec`, `Audio`, `Subtitles`, plus diagnostic `Client IP` and `Transcode reason` |
 | Library stats (optional) | `Movies`, `Shows`, `Files`, `Users`, `Storage` (auto-scaled in B/kB/MB/GB/TB, with raw `bytes` attribute) |
 | Media requests | `Requests Pending`, `Requests In Progress`, `Requests Failed` |
 | Diagnostics | `Errors (24h)`, `Warnings (24h)` (disabled by default), `GPU Sessions`, `GPU Video Busy`, `GPU VRAM Used`, `Transcode Scratch Used`, `Last Backup`, `Watch Provider Sync Errors` |
@@ -32,7 +38,7 @@ One `media_player` per Silo client (`account` + `client` + `platform` + `device_
 ### Binary sensors & buttons
 
 - `binary_sensor`: `Scanning`, `Restart Required`, `Dependency Problem`, `Backup Problem`
-- `button`: one `Scan <Library>` per configured library, plus `Create Backup`
+- `button`: one `Scan <Library>` per configured library, `Create Backup`, and per-player `Send message` and `Terminate session` (available while that player is playing or paused, when the server advertises the command; terminate revokes playback authority immediately)
 
 ### Services / Actions
 

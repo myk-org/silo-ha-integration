@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -13,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import (
@@ -59,7 +59,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # Capability documents change far less often than the session list.
 CAPABILITIES_REFRESH_SECONDS = 600
-WS_REFRESH_DEBOUNCE_SECONDS = 0.25
+WS_REFRESH_COOLDOWN_SECONDS = 0.2
 
 _OPERATIONAL_KEYS = (
     "request_counts",
@@ -103,6 +103,12 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
             config_entry=entry,
             name=f"{DOMAIN} {server.url}",
             update_interval=timedelta(seconds=int(interval)),
+            request_refresh_debouncer=Debouncer(
+                hass,
+                _LOGGER,
+                cooldown=WS_REFRESH_COOLDOWN_SECONDS,
+                immediate=True,
+            ),
         )
         self.client = client
         self.server = server
@@ -123,8 +129,25 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
         self._resources: Mapping[str, Any] | None = None
         self._autoscan_status: Mapping[str, Any] | None = None
         self._ws_connected = False
-        self._debounce_handle: asyncio.TimerHandle | None = None
         self._previous_sessions: dict[str, SiloSession] | None = None
+        self._message_drafts: dict[str, str] = {}
+
+    def get_message_draft(self, key: str) -> str:
+        """Return the pending message draft for one playback client."""
+        return self._message_drafts.get(key, "")
+
+    def set_message_draft(self, key: str, value: str) -> None:
+        """Store or clear the pending message draft for one playback client."""
+        if value:
+            self._message_drafts[key] = value
+        else:
+            self._message_drafts.pop(key, None)
+        self.async_update_listeners()
+
+    def clear_message_draft(self, key: str) -> None:
+        """Clear the pending message draft for one playback client."""
+        self._message_drafts.pop(key, None)
+        self.async_update_listeners()
 
     @property
     def ws_connected(self) -> bool:
@@ -148,32 +171,16 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
         """React to a realtime event on one websocket channel."""
         if channel == "scans":
             self._fetched_at.pop("autoscan_status", None)
-            self._schedule_debounced_refresh()
         elif channel == "tasks":
             self._fetched_at.pop("backups", None)
             self._fetched_at.pop("server_status", None)
-            self._schedule_debounced_refresh()
-        elif channel == "sessions":
-            self._schedule_debounced_refresh()
-
-    def _schedule_debounced_refresh(self) -> None:
-        """Coalesce bursts of realtime events into a single refresh."""
-        if self._debounce_handle is not None:
+        elif channel != "sessions":
             return
-        self._debounce_handle = self.hass.loop.call_later(
-            WS_REFRESH_DEBOUNCE_SECONDS, self._trigger_debounced_refresh
-        )
-
-    def _trigger_debounced_refresh(self) -> None:
-        """Dispatch the coalesced refresh task."""
-        self._debounce_handle = None
         self.hass.async_create_task(self.async_request_refresh())
 
     def async_shutdown_ws(self) -> None:
-        """Cancel any pending websocket-triggered debounce timer."""
-        if self._debounce_handle is not None:
-            self._debounce_handle.cancel()
-            self._debounce_handle = None
+        """Cancel any pending debounced refresh on shutdown."""
+        self._debounced_refresh.async_cancel()
 
     async def async_load_capabilities(self) -> None:
         """Read the administrator command capabilities once at setup."""
@@ -213,13 +220,21 @@ class SiloCoordinator(DataUpdateCoordinator[SiloSnapshot]):
         fetcher: Callable[[], Awaitable[T]],
     ) -> T:
         """Refresh one optional endpoint on its own TTL, tolerating missing scopes."""
-        fetched_at = self._fetched_at.get(key, 0.0)
-        if fetched_at > 0.0 and time.monotonic() - fetched_at < ttl:
+        fetched_at = self._fetched_at.get(key)
+        if fetched_at is not None and time.monotonic() - fetched_at < ttl:
             return current
         try:
             value = await fetcher()
         except SiloAuthError:
             raise
+        except SiloRateLimitError as err:
+            _LOGGER.debug("Silo %s rate limited: %s", key, err)
+            if current is None:
+                backoff = min(max(err.retry_after or 30.0, 5.0), ttl)
+                self._fetched_at[key] = time.monotonic() - ttl + backoff
+            else:
+                self._fetched_at[key] = time.monotonic()
+            return current
         except (SiloPermissionError, SiloNotFoundError, SiloError) as err:
             _LOGGER.debug("Silo %s unavailable: %s", key, err)
             self._fetched_at[key] = time.monotonic()

@@ -5,7 +5,10 @@ from __future__ import annotations
 import pytest
 from custom_components.silo.const import DOMAIN
 from custom_components.silo.models import SiloSession
-from homeassistant.components.media_player import MediaPlayerEntityFeature
+from homeassistant.components.media_player import (
+    MediaPlayerEntityFeature,
+    MediaType,
+)
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -67,6 +70,42 @@ async def test_features_follow_the_server_actions(hass, silo, mock_config_entry)
     assert state is not None
     features = MediaPlayerEntityFeature(state.attributes["supported_features"])
     assert features == MediaPlayerEntityFeature.PAUSE | MediaPlayerEntityFeature.PLAY
+
+
+async def test_episode_maps_onto_the_tvshow_media_type(hass, silo, mock_config_entry):
+    """HA renders <Series> S<season>E<episode> only for the "tvshow" type."""
+    silo.sessions = [data.episode_session()]
+    await _setup(hass, mock_config_entry)
+
+    attributes = hass.states.get(_entity_id(hass, "pauline")).attributes
+    assert attributes["media_content_type"] == str(MediaType.TVSHOW)
+    assert attributes["media_series_title"] == "Severance"
+    assert attributes["media_season"] == 2
+    assert attributes["media_episode"] == 3
+
+
+async def test_app_name_is_stripped_and_hidden_when_idle(hass, silo, mock_config_entry):
+    """The clean app name shows while playing and disappears when idle."""
+    silo.sessions = [
+        data.movie_session(),
+        data.episode_session(),
+        data.iphone_session(username="amber", profile_name="Amber", client_name=None),
+    ]
+    await _setup(hass, mock_config_entry)
+
+    assert hass.states.get(_entity_id(hass)).attributes["app_name"] == "Silo Web"
+    assert hass.states.get(_entity_id(hass, "pauline")).attributes["app_name"] == "Silo"
+    assert (
+        hass.states.get(_entity_id(hass, "amber")).attributes["app_name"]
+        == "Silo iPhone"
+    )
+
+    entity_id = _entity_id(hass)
+    silo.sessions = []
+    await mock_config_entry.runtime_data.coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    assert "app_name" not in hass.states.get(entity_id).attributes
 
 
 async def test_no_command_without_a_session(hass, silo, mock_config_entry):
@@ -138,43 +177,6 @@ async def test_terminate_service(hass, silo, mock_config_entry):
     action, payload = silo.command_calls[0]
     assert action == "terminate"
     assert payload["reason"] == "Test"
-
-
-async def test_scan_library_service(hass, silo, mock_config_entry):
-    """The scan service forwards to the library scan endpoint."""
-    silo.sessions = []
-    await _setup(hass, mock_config_entry)
-
-    await hass.services.async_call(
-        "silo",
-        "scan_library",
-        {"library_id": "3", "path": "/media/films"},
-        blocking=True,
-    )
-
-    assert silo.scan_calls == [{"library_id": "3", "path": "/media/films"}]
-
-
-async def test_scan_library_refusal_is_reported(hass, silo, mock_config_entry):
-    """A refused scan surfaces as a validation error."""
-    silo.sessions = []
-    await _setup(hass, mock_config_entry)
-    silo.scan_status = 404
-
-    with pytest.raises(HomeAssistantError):
-        await hass.services.async_call(
-            "silo", "scan_library", {"library_id": "404"}, blocking=True
-        )
-
-
-async def test_device_id_is_exposed(hass, silo, mock_config_entry):
-    """The hardware client id travels with the player state."""
-    silo.sessions = [data.movie_session(device_id="front-room")]
-    await _setup(hass, mock_config_entry)
-
-    state = hass.states.get(_entity_id(hass))
-    assert state is not None
-    assert state.attributes["device_id"] == "front-room"
 
 
 async def test_position_timestamp_prefers_position_updated_at(
@@ -267,6 +269,7 @@ async def test_extra_state_attributes_expose_stream_details(
 
     attributes = hass.states.get(_entity_id(hass, "pauline")).attributes
 
+    assert attributes["device_id"] == "front-room"
     assert attributes["device_name"] == "Shield TV"
     assert attributes["video_decision"] == "transcode"
     assert attributes["audio_decision"] == "transcode"

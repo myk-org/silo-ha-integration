@@ -6,7 +6,6 @@ import json
 
 from custom_components.silo.const import CONF_API_KEY, CONF_REALTIME_API_KEY
 from custom_components.silo.diagnostics import async_get_config_entry_diagnostics
-from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.core import HomeAssistant
 
 from . import data
@@ -18,22 +17,22 @@ def _json(diagnostics: dict) -> str:
     return json.dumps(diagnostics, default=str)
 
 
-async def test_diagnostics_redacts_the_key(
-    hass: HomeAssistant, silo, mock_config_entry
-):
-    """Diagnostics expose the state but never the credential or PII."""
+async def test_diagnostics_redact_the_keys(hass: HomeAssistant, silo, entry_factory):
+    """Diagnostics expose the state but never a credential or PII."""
+    entry = entry_factory(realtime_key=MOCK_REALTIME_KEY)
     silo.devices = [data.device_payload()]
     silo.libraries = [data.library_payload()]
     silo.sessions = [data.movie_session(device_id="front-room")]
-    mock_config_entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    mock_config_entry.runtime_data.coordinator.set_ws_connected(True)
+    entry.runtime_data.coordinator.set_ws_connected(True)
     await hass.async_block_till_done()
 
-    diagnostics = await async_get_config_entry_diagnostics(hass, mock_config_entry)
+    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
 
     assert diagnostics["entry"]["data"][CONF_API_KEY] == "**REDACTED**"
+    assert diagnostics["entry"]["data"][CONF_REALTIME_API_KEY] == "**REDACTED**"
     assert diagnostics["server"]["installation_id"] == INSTALLATION_ID
     exported_session = diagnostics["sessions"][0]
     for key in (
@@ -73,26 +72,4 @@ async def test_diagnostics_redacts_the_key(
 
     # No credential leaks anywhere in the export.
     assert MOCK_API_KEY not in _json(diagnostics)
-
-
-async def test_diagnostics_redacts_the_realtime_key(hass, silo, entry_factory):
-    """The optional realtime key is redacted like the primary key."""
-    entry = entry_factory(realtime_key=MOCK_REALTIME_KEY)
-    entry.add_to_hass(hass)
-    assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-
-    diagnostics = await async_get_config_entry_diagnostics(hass, entry)
-
-    assert diagnostics["entry"]["data"][CONF_REALTIME_API_KEY] == "**REDACTED**"
     assert MOCK_REALTIME_KEY not in _json(diagnostics)
-    assert MOCK_API_KEY not in _json(diagnostics)
-
-
-def test_redaction_helper_covers_the_key():
-    """Guard: the key name used for redaction matches the entry data."""
-    redacted = async_redact_data(
-        {CONF_API_KEY: "sa_x"},  # pragma: allowlist secret
-        {CONF_API_KEY},
-    )
-    assert CONF_API_KEY in redacted

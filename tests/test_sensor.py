@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from custom_components.silo.models import SiloSession
 from custom_components.silo.sensor import SiloStorageSensor
 from homeassistant.const import UnitOfInformation
 from homeassistant.core import HomeAssistant
@@ -21,6 +22,22 @@ async def _setup(hass: HomeAssistant, entry: MockConfigEntry) -> None:
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def _refresh(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """Poll once, outside the cached TTL and capability windows."""
+    coordinator = entry.runtime_data.coordinator
+    coordinator._fetched_at.clear()
+    coordinator._capabilities_at = 0.0
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+
+def _client_key(payload: dict[str, Any]) -> str:
+    """Return the client key a session payload would own."""
+    session = SiloSession.from_payload(payload)
+    assert session is not None
+    return session.client_key
 
 
 def _sensor_entity_id(hass: HomeAssistant, key: str) -> str:
@@ -73,6 +90,15 @@ async def test_stream_sensors_count_transcodes_and_bandwidth(
     assert bandwidth.attributes["unit_of_measurement"] == "Mbit/s"
 
 
+def _storage_sensor(hass: HomeAssistant) -> SiloStorageSensor:
+    """Return the live storage sensor entity created by the platform."""
+    for platform in async_get_platforms(hass, "silo"):
+        for entity in platform.entities.values():
+            if isinstance(entity, SiloStorageSensor):
+                return entity
+    raise AssertionError("storage sensor was not created")
+
+
 @pytest.mark.parametrize(
     ("raw_bytes", "expected_value", "expected_unit"),
     [
@@ -91,45 +117,17 @@ async def test_storage_auto_scales_human_friendly_units(
     expected_value: float,
     expected_unit: UnitOfInformation,
 ):
-    """The storage sensor auto-scales to B/kB/MB/GB/TB and exposes raw bytes."""
+    """The sensor auto-scales to B/kB/MB/GB/TB and pins its display unit."""
     silo.stats["total_storage_bytes"] = raw_bytes
     await _setup(hass, mock_config_entry)
 
     state = _sensor_state(hass, "storage")
+    sensor = _storage_sensor(hass)
 
     assert float(state.state) == expected_value
     assert state.attributes["unit_of_measurement"] == expected_unit
     assert state.attributes["bytes"] == raw_bytes
-
-
-def _storage_sensor(hass: HomeAssistant) -> SiloStorageSensor:
-    """Return the live storage sensor entity created by the platform."""
-    for platform in async_get_platforms(hass, "silo"):
-        for entity in platform.entities.values():
-            if isinstance(entity, SiloStorageSensor):
-                return entity
-    raise AssertionError("storage sensor was not created")
-
-
-@pytest.mark.parametrize(
-    ("raw_bytes", "expected_unit"),
-    [
-        (24_000_000_000_000, UnitOfInformation.TERABYTES),
-        (512_500_000_000, UnitOfInformation.GIGABYTES),
-    ],
-)
-async def test_storage_suggested_unit_follows_the_scaled_unit(
-    hass: HomeAssistant,
-    silo,
-    mock_config_entry,
-    raw_bytes: int,
-    expected_unit: UnitOfInformation,
-):
-    """The suggested display unit stays aligned with the scaled unit."""
-    silo.stats["total_storage_bytes"] = raw_bytes
-    await _setup(hass, mock_config_entry)
-
-    sensor = _storage_sensor(hass)
+    # The suggested display unit stays aligned with the scaled unit.
     assert sensor.suggested_unit_of_measurement is expected_unit
     assert sensor.suggested_unit_of_measurement == sensor.native_unit_of_measurement
 
@@ -239,29 +237,23 @@ async def test_gpu_sensors_are_unavailable_without_gpus(
 
 
 async def test_last_backup_sensor(hass: HomeAssistant, silo, mock_config_entry):
-    """The last successful backup is a timestamp with run metadata."""
-    await _setup(hass, mock_config_entry)
-
-    state = _sensor_state(hass, "last_backup")
-
-    assert state.state == "2026-10-26T18:00:00+00:00"
-    assert state.attributes["last_run_status"] == "complete"
-    assert state.attributes["backup_count"] == 5
-    assert state.attributes["destination_available"] is True
-    assert state.attributes["busy"] is False
-
-
-async def test_last_backup_counts_the_list_when_count_is_absent(
-    hass: HomeAssistant, silo, mock_config_entry
-):
-    """Without backup_count the exported list is counted instead."""
-    backups = data.backups_payload()
+    """The last backup is a UTC timestamp with run metadata and a count."""
+    backups = data.backups_payload(last_success_at="2026-10-26T18:00:00")
     del backups["backup_count"]
     backups["backups"] = [{"id": "1"}, {"id": "2"}]
     silo.backups = backups
     await _setup(hass, mock_config_entry)
 
-    assert _sensor_state(hass, "last_backup").attributes["backup_count"] == 2
+    state = _sensor_state(hass, "last_backup")
+
+    # A timestamp without a zone is read as UTC.
+    parsed = datetime.fromisoformat(state.state)
+    assert parsed == datetime(2026, 10, 26, 18, tzinfo=UTC)
+    assert state.attributes["last_run_status"] == "complete"
+    # Without backup_count the exported list is counted instead.
+    assert state.attributes["backup_count"] == 2
+    assert state.attributes["destination_available"] is True
+    assert state.attributes["busy"] is False
 
 
 async def test_watch_provider_sync_errors(hass: HomeAssistant, silo, mock_config_entry):
@@ -298,12 +290,47 @@ async def test_watch_provider_sensor_is_unavailable_without_providers(
     assert _sensor_state(hass, "watch_provider_sync_errors").state == "unavailable"
 
 
-async def test_last_backup_parses_naive_timestamps(
+async def test_player_sensors_split_the_stream_details(
     hass: HomeAssistant, silo, mock_config_entry
 ):
-    """A timestamp without a zone is read as UTC."""
-    silo.backups = data.backups_payload(last_success_at="2026-10-26T18:00:00")
+    """Each playback metric is its own per-player sensor."""
+    payload = data.episode_session(
+        adaptation_reasons=["bandwidth", "subtitle"],
+        subtitle={"language": "fr", "codec": "srt"},
+        source_audio_language="fr",
+        transcode_audio=True,
+    )
+    silo.sessions = [payload]
     await _setup(hass, mock_config_entry)
+    key = _client_key(payload)
 
-    parsed = _sensor_state(hass, "last_backup").state
-    assert datetime.fromisoformat(parsed) == datetime(2026, 10, 26, 18, tzinfo=UTC)
+    def _state(sensor_key: str) -> Any:
+        return _sensor_state(hass, f"player_{sensor_key}:{key}")
+
+    assert _state("play_method").state == "Transcode (QSV)"
+    assert _state("resolution").state == "2160p → 1080p"
+    bitrate = _state("bitrate")
+    assert float(bitrate.state) == 4.0
+    assert bitrate.attributes["unit_of_measurement"] == "Mbit/s"
+    assert _state("stream_location").state == "Remote"
+    assert _state("video_codec").state == "hevc → h264"
+    assert _state("audio").state == "eac3 8ch → aac 2ch (fr)"
+    assert _state("subtitles").state == "fr (srt)"
+    assert _state("client_ip").state == "10.10.10.51"
+    assert _state("transcode_reason").state == "bandwidth, subtitle"
+
+    # When the session ends the play method idles; details are unavailable.
+    silo.sessions = []
+    await _refresh(hass, mock_config_entry)
+    assert _state("play_method").state == "Idle"
+    for sensor_key in (
+        "resolution",
+        "bitrate",
+        "stream_location",
+        "video_codec",
+        "audio",
+        "subtitles",
+        "client_ip",
+        "transcode_reason",
+    ):
+        assert _state(sensor_key).state == "unavailable"

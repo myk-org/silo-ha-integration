@@ -129,6 +129,33 @@
       },
       "watch_provider_sync_errors": {
         "name": "Watch provider sync errors"
+      },
+      "player_play_method": {
+        "name": "Play method"
+      },
+      "player_resolution": {
+        "name": "Resolution"
+      },
+      "player_bitrate": {
+        "name": "Bitrate"
+      },
+      "player_stream_location": {
+        "name": "Stream location"
+      },
+      "player_video_codec": {
+        "name": "Video codec"
+      },
+      "player_audio": {
+        "name": "Audio"
+      },
+      "player_subtitles": {
+        "name": "Subtitles"
+      },
+      "player_client_ip": {
+        "name": "Client IP"
+      },
+      "player_transcode_reason": {
+        "name": "Transcode reason"
       }
     },
     "binary_sensor": {
@@ -151,6 +178,17 @@
       },
       "scan_library": {
         "name": "Scan {library_name}"
+      },
+      "send_message": {
+        "name": "Send message"
+      },
+      "terminate_session": {
+        "name": "Terminate session"
+      }
+    },
+    "text": {
+      "message": {
+        "name": "Message"
       }
     }
   }
