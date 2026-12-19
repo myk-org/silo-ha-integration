@@ -3,20 +3,67 @@
 [![Tests](https://github.com/myk-org/silo-ha-integration/actions/workflows/tests.yml/badge.svg)](https://github.com/myk-org/silo-ha-integration/actions/workflows/tests.yml)
 [![hassfest](https://github.com/myk-org/silo-ha-integration/actions/workflows/validate.yml/badge.svg)](https://github.com/myk-org/silo-ha-integration/actions/workflows/validate.yml)
 
-Home Assistant custom integration for [Silo](https://siloserver.org/) media server. Exposes live playback clients as `media_player` entities (with title, series, season/episode, progress, presigned poster art, transcode details, and pause/resume/stop controls) plus watching count and library stat sensors.
+Home Assistant custom integration for [Silo](https://siloserver.org/) media server. Exposes live playback clients as `media_player` entities with rich transcode telemetry, stream and library `sensor`s, operational `binary_sensor`s, per-library scan `button`s, administrator services, and Home Assistant events for playback session transitions — updated in real time over a WebSocket when the API key allows it, with automatic polling fallback.
 
-Forked from [`TheBarnHome/silo-ha-integration`](https://github.com/TheBarnHome/silo-ha-integration) with fixes for `series_title`/`media_item_id` payloads, per-`device_id` client separation, URL-decoded client names, preserving user-renamed entities across restarts, redacted session diagnostics, and URL-encoded command paths.
+Forked from [`TheBarnHome/silo-ha-integration`](https://github.com/TheBarnHome/silo-ha-integration) with fixes for `series_title`/`media_item_id` payloads, per-`device_id` client separation, URL-decoded client names, preserved user renames across restarts, redacted session diagnostics, URL-encoded command paths, realtime event push, scoped API keys, and a reconfigure flow.
 
 ## What It Exposes
 
-| Type | Entity | Details |
-| --- | --- | --- |
-| `media_player` | One per Silo client (`account` + `client` + `platform` + `device_id`) | `playing` / `paused` / `idle`, title, series, season/episode, position, duration, presigned poster, user, profile, device ID, client IP, play method, node, source/target codecs & bitrates, hardware transcoding |
-| `sensor` | Watching | Live playback session count |
-| `sensor` | Movies, Series, Files, Users, Storage | Silo dashboard library statistics (optional) |
-| service | `silo.send_message` | Show a message on a live session's player |
-| service | `silo.terminate_session` | Revoke playback authority for a live session (harder than stop) |
-| service | `silo.scan_library` | Trigger a library, subtree, or file scan |
+### Media players
+
+One `media_player` per Silo client (`account` + `client` + `platform` + `device_id`):
+
+- `playing` / `paused` / `idle`, title, series, season/episode, position, duration
+- Accurate `position_updated_at` straight from the server, so Home Assistant extrapolates progress without drift
+- Presigned poster artwork
+- Pause / resume / stop controls, enabled only for the commands the server advertises via `GET /api/v2/admin/sessions/command-capabilities`
+- Linked via `via_device` to the Silo server hub device; hardware `model` and `serial_number` come from `/api/v2/admin/devices`
+- Rich playback telemetry as attributes: `video_decision`, `audio_decision`, `transcode_audio`, `tone_map_mode`, `adaptation_reasons`, `subtitle`, `source_audio_language` / `source_audio_layout` / `source_audio_title`, `source_container`, source/target codecs and bitrates, `client_ip`, `stream_location`, `device_name`, `node_display_name`, `transcode_hw_accel`, and more
+
+### Sensors
+
+| Group | Entities |
+| --- | --- |
+| Streams | `Watching` (live session count, with stream breakdown and `realtime_connected` attributes), `Transcoding`, `Stream Bandwidth` (Mbps) |
+| Library stats (optional) | `Movies`, `Shows`, `Files`, `Users`, `Storage` (auto-scaled in B/kB/MB/GB/TB, with raw `bytes` attribute) |
+| Media requests | `Requests Pending`, `Requests In Progress`, `Requests Failed` |
+| Diagnostics | `Errors (24h)`, `Warnings (24h)` (disabled by default), `GPU Sessions`, `GPU Video Busy`, `GPU VRAM Used`, `Transcode Scratch Used`, `Last Backup`, `Watch Provider Sync Errors` |
+
+### Binary sensors & buttons
+
+- `binary_sensor`: `Scanning`, `Restart Required`, `Dependency Problem`, `Backup Problem`
+- `button`: one `Scan <Library>` per configured library, plus `Create Backup`
+
+### Services / Actions
+
+| Service | What it does |
+| --- | --- |
+| `silo.send_message` | Display a message on a live session's player |
+| `silo.terminate_session` | Revoke a live session's playback authority (harder than stop) |
+| `silo.scan_library` | Trigger a library, subtree, or single-file scan (accepts a library ID **or** name) |
+| `silo.approve_request` | Approve a pending media request |
+| `silo.decline_request` | Decline a pending media request |
+| `silo.run_task` | Run a scheduled administrator task immediately |
+| `silo.create_backup` | Trigger an on-demand database backup |
+
+### Home Assistant events
+
+Playback session transitions fire events on the Home Assistant bus, ready for automations:
+
+`silo_session_started` · `silo_session_stopped` · `silo_session_paused` · `silo_session_resumed`
+
+Each payload carries `session_id`, `device_id`, `username`, `profile_name`, `client_label`, `client_ip`, `stream_location`, `media_type`, `media_title`, `series_title`, `season_number`, `episode_number`, `play_method`, `is_paused`, plus `config_entry_id` and `server_id` for multi-server setups.
+
+## Real-Time Push & Scoped API Keys
+
+When the API key's scopes allow it, the integration maintains a realtime event stream instead of relying on polling alone:
+
+- It obtains a short-lived ticket via `POST /api/v2/events/ws-ticket`, then subscribes to `GET /api/v2/events/ws` on the `sessions`, `scans`, and `tasks` channels.
+- This requires a scoped key with `admin:monitor:read`. The recommended scopes are **`admin:monitor:read` + `admin:sessions:control`** — read-only monitoring plus playback control.
+- With an unscoped key, or whenever the WebSocket is unavailable, the integration **automatically falls back to polling**; nothing breaks, updates are just less instant.
+- Actions such as library scans, task runs, request approvals, and backups may require an unscoped administrator key, depending on Silo's scope rules.
+
+Bursts of incoming events are debounced into a single refresh.
 
 ## Parity with Plex
 
@@ -31,13 +78,11 @@ Silo's admin playback API exposes live session state and five sequenced commands
 | Revoke session authority | No | Yes (`silo.terminate_session`) |
 | Seek / volume / next-previous / `play_media` / `browse_media` | Yes | Not exposed by Silo's admin API |
 
-The integration enables only the commands advertised by `GET /api/v2/admin/sessions/command-capabilities`.
-
 ## Requirements
 
 - **Silo** serving native `/api/v2`
 - **Home Assistant 2026.10+** (Python 3.14)
-- An **unscoped Silo administrator API key** (Silo's `/api/v2/admin/sessions` and control endpoints require admin access and currently have no narrower scope)
+- A Silo administrator API key — scoped (`admin:monitor:read` + `admin:sessions:control`) for realtime push and playback control, or unscoped for every action
 
 ## Installation (HACS)
 
@@ -45,18 +90,21 @@ The integration enables only the commands advertised by `GET /api/v2/admin/sessi
 2. Install **Silo** and restart Home Assistant.
 3. Go to **Settings → Devices & Services → Add Integration → Silo**.
 
-## Configuration
+## Configuration & Reconfigure
 
 | Field | Value |
 | --- | --- |
-| Server URL | Internal URL (e.g. `http://192.168.10.44:8090` or `http://silo:8080`) or HTTPS URL |
-| API Key | Silo → Admin → API Keys → new **unscoped** admin key |
+| Server URL | Internal URL (e.g. `http://silo.local:8090` or `http://silo:8080`) or HTTPS URL |
+| API Key | Silo → Admin → API Keys → administrator key (scoped or unscoped, see [Real-Time Push](#real-time-push--scoped-api-keys)) |
 | Verify SSL certificate | Disable only for HTTP or self-signed certificates |
+
+- **Reconfigure:** change the server URL, API key, or TLS verification from the integration's **Reconfigure** menu without losing entities, automations, or history.
+- **Stable server identity:** the config entry is keyed by the installation ID from `GET /api/v2/system/identity`, not the URL — point the entry at a new host and the device and entity registries migrate automatically.
 
 Options (reload without restart):
 
-- **Polling interval:** 2–300 s (default 10 s; use 2 s for near-instant automations — Silo's WebSocket ticket endpoint does not accept API keys).
-- **Library stat sensors:** movies, series, files, users, storage.
+- **Polling interval:** 2–300 s (default 10 s). A safety net while realtime push is active; lower it for near-instant automations when running polling-only.
+- **Library stat sensors:** movies, shows, files, users, storage.
 - **Included / ignored users:** comma-separated account usernames.
 
 ## Behavior & Notes
@@ -69,11 +117,10 @@ Options (reload without restart):
 ## Development
 
 ```bash
-python3.14 -m venv .venv
-.venv/bin/pip install -r requirements_test.txt
-.venv/bin/python -m pytest tests -q
-.venv/bin/ruff check custom_components tests
-.venv/bin/ruff format --check custom_components tests
+uv run --python 3.14 --with-requirements requirements_test.txt pytest tests -q
+uv run --python 3.14 --with-requirements requirements_test.txt ruff check custom_components tests
+uv run --python 3.14 --with-requirements requirements_test.txt ruff format --check custom_components tests
+prek run --all-files
 ```
 
 ## License

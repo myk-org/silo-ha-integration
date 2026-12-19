@@ -15,22 +15,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-      - run: pip install ruff==0.14.4
-      - run: ruff check custom_components tests
-      - run: ruff format --check custom_components tests
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --python 3.14 --with-requirements requirements_test.txt ruff check custom_components tests
+      - run: uv run --python 3.14 --with-requirements requirements_test.txt ruff format --check custom_components tests
 
   tests:
     name: Pytest
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
-          cache: pip
-          cache-dependency-path: requirements_test.txt
-      - run: pip install -r requirements_test.txt
-      - run: python -m pytest tests -q
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --python 3.14 --with-requirements requirements_test.txt pytest tests -q

@@ -1,9 +1,9 @@
 [project]
 name = "ha-silo"
-version = "0.1.0"
+version = "0.4.0"
 description = "Home Assistant custom integration for the Silo media server"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.14.2"
 license = { text = "MIT" }
 authors = [{ name = "Tristan Balege" }]
 classifiers = [
@@ -15,9 +15,15 @@ classifiers = [
 ]
 dependencies = []
 
+[dependency-groups]
+dev = [
+  "pytest-homeassistant-custom-component==0.13.375",
+  "ruff==0.14.4",
+]
+
 [project.urls]
-Repository = "https://github.com/TheBarnHome/silo-ha-integration"
-Issues = "https://github.com/TheBarnHome/silo-ha-integration/issues"
+Repository = "https://github.com/myk-org/silo-ha-integration"
+Issues = "https://github.com/myk-org/silo-ha-integration/issues"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -57,3 +63,8 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["T20", "RUF001", "RUF002"]
+
+[tool.mypy]
+python_version = "3.14"
+explicit_package_bases = true
+ignore_missing_imports = true
